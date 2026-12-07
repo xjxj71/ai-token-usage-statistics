@@ -8,9 +8,12 @@ is a separate read-only path.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from backend.config import settings
 
@@ -84,3 +87,112 @@ def _parse_ts(ts: str | None) -> float | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.timestamp()
+
+
+# ── Signal sources ──────────────────────────────────────────
+
+# Best-effort process match: lowercased substrings of name + cmdline.
+# Calibrated against real processes in task 12; agents without a reliable
+# pattern simply fall back to activity/exact signals.
+PROCESS_PATTERNS: dict[str, tuple[str, ...]] = {
+    "zcode": ("zcode",),
+    "codex": ("codex",),
+    "qoder": ("qoder",),
+    "hermes-win": ("hermes",),
+    "mimo-code": ("mimo",),
+    "open-code": ("opencode",),
+    "openclaude": ("openclaude",),
+    "hanako": ("hanako",),
+}
+
+
+def _zcode_running_sync(db_path: str) -> bool | None:
+    """Snapshot the live ZCode db; True if any request is in flight.
+
+    None = source unavailable (degrade to activity signals). Read-only:
+    never touches the collector watermark or ingestion filter.
+    """
+    from backend.collectors.sqlite_utils import copy_sqlite_with_wal, remove_sqlite_temp
+
+    src = Path(db_path)
+    if not src.exists():
+        return None
+    tmp = copy_sqlite_with_wal(src)
+    if tmp is None:
+        return None
+    try:
+        conn = sqlite3.connect(tmp)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM model_usage "
+                "WHERE status='running' AND completed_at IS NULL LIMIT 1"
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        logger.warning("agent-status: ZCode running query failed: %s", e)
+        return None
+    finally:
+        remove_sqlite_temp(tmp)
+
+
+# (signature, running) cache — skip the db copy when the source is unchanged.
+_zcode_cache: dict = {"sig": None, "running": False}
+
+
+async def _zcode_exact() -> bool:
+    from backend.collectors.zcode import _source_signature
+
+    src = Path(settings.zcode_db_path)
+    sig = await asyncio.to_thread(_source_signature, src)
+    if sig is not None and sig == _zcode_cache["sig"]:
+        return _zcode_cache["running"]
+    running = await asyncio.to_thread(_zcode_running_sync, str(src))
+    if running is None:
+        return False  # 降级：不更新缓存，下轮重试
+    _zcode_cache.update(sig=sig, running=running)
+    return running
+
+
+def _hermes_exact(agent: str) -> bool:
+    from backend.collectors.base import _read_state_file
+
+    state = _read_state_file().get(agent, {})
+    return bool(state.get("open_session_ids"))
+
+
+def _scan_processes_sync() -> set[str]:
+    """One psutil pass shared by all agents; returns agents with a live process."""
+    try:
+        import psutil
+    except ImportError:
+        logger.warning("psutil unavailable; process signals disabled")
+        return set()
+    found: set[str] = set()
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            info = proc.info
+            hay = ((info.get("name") or "") + " " + " ".join(info.get("cmdline") or [])).lower()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        for agent, subs in PROCESS_PATTERNS.items():
+            if agent not in found and any(s in hay for s in subs):
+                found.add(agent)
+    return found
+
+
+async def _db_last_activity() -> dict[str, float]:
+    from backend.db.database import get_db
+
+    db = await get_db()
+    async with db.execute(
+        "SELECT agent, MAX(timestamp) FROM token_usage GROUP BY agent"
+    ) as cur:
+        rows = await cur.fetchall()
+    out: dict[str, float] = {}
+    for agent, ts in rows:
+        parsed = _parse_ts(ts)
+        if parsed is not None:
+            out[agent] = parsed
+    return out

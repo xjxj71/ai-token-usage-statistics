@@ -72,3 +72,22 @@ class ClaudeCodeCollector(BaseCollector):
 
         logger.info("Claude Code: collected %d new records", len(records))
         return records
+
+    def last_activity_hint(self) -> float | None:
+        """Newest mtime among tracked session JSONLs (relative keys in state).
+
+        Covers long tool-call gaps where no token rows are written yet.
+        """
+        if not settings.is_wsl_running():
+            return None
+        state = self._load_state()
+        projects_dir = Path(settings.claude_projects_dir)
+        newest: float | None = None
+        for rel_key in state.get("file_positions", {}):
+            try:
+                mtime = (projects_dir / rel_key).stat().st_mtime
+            except OSError:
+                continue
+            if newest is None or mtime > newest:
+                newest = mtime
+        return newest
