@@ -44,7 +44,12 @@ def derive_state(
     process_alive: bool,
     wsl_ok: bool,
 ) -> tuple[str, str]:
-    """Return (state, source). Pure; thresholds come from settings."""
+    """Return (state, source). No I/O or side effects; thresholds read from settings.
+
+    ``wsl_ok`` contract: callers must always pass ``wsl_ok=True`` for
+    Windows-native agents; the short-circuit to idle is only for agents
+    whose data lives inside the WSL distro (see WSL_AGENTS).
+    """
     if not wsl_ok:
         return "idle", "none"
     if exact_running:
@@ -67,8 +72,15 @@ def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_ts(ts: str) -> float | None:
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except (ValueError, TypeError):
+def _parse_ts(ts: str | None) -> float | None:
+    """Parse ISO8601 to epoch seconds; naive strings are read as UTC
+    (repo convention, see collectors/jsonl_utils.py)."""
+    if ts is None:
         return None
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
