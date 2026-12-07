@@ -287,6 +287,7 @@
     border-radius: 10px;
     padding: 7px 10px;
   }
+  .w-quota, .w-top { min-height: 0; overflow-y: auto; }
   .w-status { flex: 1; min-height: 0; overflow-y: auto; }
   .q-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
   .q-name { color: var(--text-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

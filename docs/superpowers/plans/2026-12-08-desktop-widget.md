@@ -2444,6 +2444,7 @@ export default app;
     gap: 8px;
     padding: 8px 10px 6px;
     min-height: 100vh;
+    /* 勘误（任务 12a 冒烟）：min-height:100vh 已改 height:100vh（底栏恒驻），.w-quota/.w-top 加 min-height:0 overflow-y:auto（最小窗口全卡边界） */
     box-sizing: border-box;
     background: var(--bg);
     color: var(--text);
