@@ -1966,6 +1966,8 @@ cd frontend && npm run check && npm run build && cd ..
 
 预期：svelte-check 0 errors；vite build 成功。
 
+> **勘误（任务 9 实施发现）**：基线 svelte-check 本有 27 个存量错误——tsconfig 缺 `allowImportingTsExtensions`，与项目「.svelte.ts 显式扩展名导入」约定冲突。已前置修复（commit 56df624：tsconfig 加该选项 + Sidebar onNavigate 收窄为 ViewId 的 3 行纯类型修正），验证门恢复 0 errors 可达。任务 10 直接沿用。
+
 - [ ] **步骤 6：Commit**
 
 ```bash
