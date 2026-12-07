@@ -46,7 +46,7 @@ hiddenimports = [
     "webview",
     "webview.platforms.edgechromium",
     "clr",
-    "Python.Runtime",
+    # Python.Runtime 是 .NET 程序集，经 collect_dynamic_libs("pythonnet") 按 binary 收编，不作 hiddenimport
     "psutil",
 ]
 
