@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { uiState, toggleCollapsed } from "../ui.svelte.ts";
+  import { uiState, toggleCollapsed, type ViewId } from "../ui.svelte.ts";
 
   interface Props {
     current: string;
-    onNavigate: (view: string) => void;
+    onNavigate: (view: ViewId) => void;
     sseConnected: boolean;
     version?: string;
   }
 
   let { current, onNavigate, sseConnected, version = "" }: Props = $props();
 
-  const ITEMS = [
+  const ITEMS: { id: ViewId; label: string; icon: string }[] = [
     { id: "overview", label: "概览", icon: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>' },
     { id: "trends", label: "趋势分析", icon: '<path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/>' },
     { id: "sessions", label: "会话明细", icon: '<path d="M21 12a9 9 0 11-9-9"/><path d="M12 7v5l3 3"/>' },
