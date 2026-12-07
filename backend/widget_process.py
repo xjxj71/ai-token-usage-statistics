@@ -36,8 +36,19 @@ def _http_json(url: str, method: str = "GET", payload: dict | None = None) -> di
         with urllib.request.urlopen(req, timeout=3) as resp:
             return json.loads(resp.read().decode())
     except Exception:
-        logger.debug("widget http failed: %s %s", method, url, exc_info=True)
+        # PUT 失败意味着「设置没保存」，生产 INFO 级别下也要可见；GET 失败仅调试。
+        level = logging.WARNING if method == "PUT" else logging.DEBUG
+        logger.log(level, "widget http failed: %s %s", method, url, exc_info=True)
         return None
+
+
+_put_lock = threading.Lock()
+
+
+def _put_settings(base_url: str, payload: dict) -> dict | None:
+    """Serialize settings PUTs so rapid toggles cannot land out of order."""
+    with _put_lock:
+        return _http_json(f"{base_url}/api/widget/settings", "PUT", payload)
 
 
 class _WidgetApi:
@@ -51,8 +62,8 @@ class _WidgetApi:
         if self._window is not None:
             self._window.on_top = bool(on_top)
         threading.Thread(
-            target=_http_json,
-            args=(f"{self._base_url}/api/widget/settings", "PUT", {"on_top": bool(on_top)}),
+            target=_put_settings,
+            args=(self._base_url, {"on_top": bool(on_top)}),
             daemon=True,
         ).start()
 
@@ -78,10 +89,28 @@ class _BoundsSaver:
             self._timer.daemon = True
             self._timer.start()
 
+    def flush(self, *args) -> None:
+        """closing event: cancel the pending debounce, then save synchronously.
+
+        pywebview fires closing before the native window is destroyed, so the
+        instance is still registered and reading x/y/width/height is safe.
+        Without this, any close within the 1s debounce window loses the last
+        position, and the process exits before the pending timer fires.
+        """
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._save()
+
     def _save(self) -> None:
-        w = self._window
-        bounds = {"x": w.x, "y": w.y, "width": w.width, "height": w.height}
-        _http_json(f"{self._base_url}/api/widget/settings", "PUT", {"bounds": bounds})
+        try:
+            w = self._window
+            bounds = {"x": w.x, "y": w.y, "width": w.width, "height": w.height}
+            _put_settings(self._base_url, {"bounds": bounds})
+        except Exception:
+            # 兜底：destroy 后迟到的防抖触发，坐标解包 None → TypeError。
+            logger.debug("widget bounds save failed", exc_info=True)
 
 
 def _default_xy(width: int, height: int) -> tuple[int, int]:
@@ -157,6 +186,7 @@ def run_widget() -> int:
         saver = _BoundsSaver(window, base_url)
         window.events.moved += saver.schedule
         window.events.resized += saver.schedule
+        window.events.closing += saver.flush
         webview.start()
         return 0
     except Exception as e:

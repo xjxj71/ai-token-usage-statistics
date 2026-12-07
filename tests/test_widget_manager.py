@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 
 import pytest
@@ -70,6 +71,48 @@ def test_main_dispatches_widget_branch(monkeypatch):
     monkeypatch.setattr(wp, "run_widget", lambda: called.append(1) or 0)
     monkeypatch.setattr(sys, "argv", ["ai-token-usage.exe", "--widget"])
     monkeypatch.setattr(tray_app.paths, "init_user_dirs", lambda: None)
-    monkeypatch.setattr(tray_app, "redirect_stdio_and_logging", lambda: None)
+    monkeypatch.setattr(tray_app, "redirect_stdio_and_logging", lambda **kw: None)
     assert tray_app.main() == 0
     assert called == [1]
+
+
+@pytest.mark.unit
+def test_stop_widget_kill_escalation(monkeypatch):
+    """terminate 与 kill 后的 wait 均超时：stop_widget 不得把异常穿透给清理路径。"""
+
+    class StubbornPopen(FakePopen):
+        def __init__(self, cmd, **kw):
+            super().__init__(cmd, **kw)
+            self.wait_calls = 0
+            self.killed = False
+
+        def wait(self, timeout=None):
+            self.wait_calls += 1
+            if self.wait_calls <= 2:
+                raise subprocess.TimeoutExpired(self.cmd, timeout)
+            return 0
+
+        def kill(self):
+            self.killed = True
+            self._alive = False
+
+    monkeypatch.setattr(widget_manager.subprocess, "Popen", StubbornPopen)
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    widget_manager.start_widget()
+    proc = widget_manager._proc
+    widget_manager.stop_widget()  # 不得抛 TimeoutExpired
+    assert proc.killed is True
+    assert widget_manager.widget_running() is False
+
+
+@pytest.mark.unit
+def test_start_widget_popen_failure(monkeypatch):
+    """Popen 创建失败（如杀软拦截）：记日志后返回，不穿透进 ctypes 菜单回调。"""
+
+    def boom(cmd, **kw):
+        raise OSError("blocked by antivirus")
+
+    monkeypatch.setattr(widget_manager.subprocess, "Popen", boom)
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    widget_manager.start_widget()  # 不得抛 OSError
+    assert widget_manager.widget_running() is False

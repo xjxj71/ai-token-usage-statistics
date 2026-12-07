@@ -91,10 +91,16 @@ def release_single_instance(handle: int | None) -> None:
 # ── Logging / stdio redirect ────────────────────────────────────
 
 
-def redirect_stdio_and_logging() -> Path:
-    """Send stdout/stderr and logging to a rotating app.log (noconsole safe)."""
+def redirect_stdio_and_logging(widget: bool = False) -> Path:
+    """Send stdout/stderr and logging to a rotating app.log (noconsole safe).
+
+    widget=True writes to app-widget.log instead: parent and child must not
+    share one rotating file (Windows rollover rename conflicts).
+    """
     paths.init_user_dirs()
     log_path = paths.app_log_path()
+    if widget:
+        log_path = log_path.with_name("app-widget.log")
 
     handler = logging.handlers.RotatingFileHandler(
         log_path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
@@ -346,14 +352,15 @@ def _notify(title: str, message: str) -> None:
 
 def main() -> int:
     paths.init_user_dirs()
-    redirect_stdio_and_logging()
+    widget_mode = "--widget" in sys.argv[1:]
+    redirect_stdio_and_logging(widget=widget_mode)
 
     # Registered by the installer's "Start with Windows" task: run headless in
     # the tray without popping a browser panel on every login.
     minimized = "--minimized" in sys.argv[1:]
 
     # Desktop widget child process: own mutex, no server, no tray.
-    if "--widget" in sys.argv[1:]:
+    if widget_mode:
         from backend.widget_process import run_widget
 
         return run_widget()

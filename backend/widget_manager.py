@@ -38,7 +38,12 @@ def start_widget() -> None:
         else:
             cmd = [sys.executable, "-m", "backend.tray_app", "--widget"]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        _proc = subprocess.Popen(cmd, creationflags=flags)
+        try:
+            _proc = subprocess.Popen(cmd, creationflags=flags)
+        except Exception:
+            # 杀软拦截等创建失败：不得穿透进 pystray 的 ctypes 菜单回调。
+            logger.exception("failed to start widget process")
+            return
         pid = _proc.pid
     logger.info("widget started (pid=%s)", pid)
 
@@ -55,7 +60,11 @@ def stop_widget() -> None:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=3)
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            # 不得穿透 on_exit/finally，否则跳过后续服务清理。
+            logger.warning("widget process did not exit after kill (pid=%s)", proc.pid)
 
 
 def watch_widget() -> None:
