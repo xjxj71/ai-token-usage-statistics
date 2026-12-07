@@ -288,20 +288,38 @@ def show_tray(base_url: str) -> None:
         webbrowser.open(state["url"])
 
     def on_exit(icon, _item):
+        from backend import widget_manager
+
+        widget_manager.stop_widget()
         request_shutdown()
         clear_instance_state()
         icon.stop()
 
-    menu = Menu(
-        MenuItem("打开面板", on_open, default=True),
-        MenuItem("退出", on_exit),
-    )
+    from backend import widget_manager
+
+    def on_toggle_widget(icon, _item):
+        if widget_manager.widget_running():
+            widget_manager.stop_widget()
+        else:
+            widget_manager.start_widget()
+        icon.update_menu()
+
+    items = [MenuItem("打开面板", on_open, default=True)]
+    if sys.platform == "win32":
+        items.append(MenuItem(
+            "显示小组件", on_toggle_widget,
+            checked=lambda item: widget_manager.widget_running(),
+        ))
+    items.append(MenuItem("退出", on_exit))
+    menu = Menu(*items)
     icon = pystray.Icon(
         "ai-token-usage",
         icon_image,
         title=f"AI 用量统计 v{get_app_version()} · 就绪 · {base_url}",
         menu=menu,
     )
+    widget_manager.set_change_callback(icon.update_menu)
+    threading.Thread(target=widget_manager.watch_widget, daemon=True).start()
     try:
         icon.run()
     except Exception:
@@ -333,6 +351,12 @@ def main() -> int:
     # Registered by the installer's "Start with Windows" task: run headless in
     # the tray without popping a browser panel on every login.
     minimized = "--minimized" in sys.argv[1:]
+
+    # Desktop widget child process: own mutex, no server, no tray.
+    if "--widget" in sys.argv[1:]:
+        from backend.widget_process import run_widget
+
+        return run_widget()
 
     handle = acquire_single_instance()
     if handle is None:
@@ -377,6 +401,9 @@ def main() -> int:
     try:
         show_tray(base_url)
     finally:
+        from backend import widget_manager
+
+        widget_manager.stop_widget()
         request_shutdown()
         clear_instance_state()
         release_single_instance(handle)
