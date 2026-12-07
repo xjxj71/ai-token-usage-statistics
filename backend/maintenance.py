@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -71,12 +72,41 @@ _ENV_OVERRIDES = {
 
 _task: asyncio.Task | None = None
 
+# 串行化设置的读-校验-写：并发 PUT（拖拽 bounds × 切主题 × 设置弹层）
+# 在 to_thread 写盘处让出事件循环，无锁时后写会覆盖先写 → 丢失更新。
+# 所有写者都经同一后端进程的 HTTP 路由，进程内锁足够。
+# Python 3.10+ 的 asyncio.Lock 创建时不绑定 loop，模块级定义安全。
+_settings_lock = asyncio.Lock()
+
 
 # ── App settings (runtime-editable, persisted next to the DB) ───────
 
 
 def _app_settings_path() -> Path:
     return settings.db_path.parent / "app_settings.json"
+
+
+def _write_settings_file(path: Path, data: dict) -> None:
+    """原子替换写盘：同目录 tmp 写入 + os.replace。
+
+    崩溃中途写不能留下截断的 app_settings.json——读路径对损坏 JSON
+    静默回退默认值，等于全部设置丢失。失败时清理 tmp。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".app_settings_", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False))
+            f.flush()
+        os.replace(tmp_path, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _read_app_settings_file() -> dict:
@@ -181,37 +211,35 @@ def get_app_settings() -> dict:
 
 async def update_app_settings(updates: dict) -> dict:
     """Validate and persist a partial settings update, returning effective values."""
-    current = _read_app_settings_file()
+    async with _settings_lock:
+        current = _read_app_settings_file()
 
-    for key in ("retention_days", "backup_keep"):
-        if key in updates and updates[key] is not None:
-            value = int(updates[key])
-            if value < 0 or (key == "backup_keep" and value < 1):
-                raise ValueError(f"{key} must be a positive integer")
-            current[key] = value
-    if "auto_backup" in updates and updates["auto_backup"] is not None:
-        current["auto_backup"] = bool(updates["auto_backup"])
+        for key in ("retention_days", "backup_keep"):
+            if key in updates and updates[key] is not None:
+                value = int(updates[key])
+                if value < 0 or (key == "backup_keep" and value < 1):
+                    raise ValueError(f"{key} must be a positive integer")
+                current[key] = value
+        if "auto_backup" in updates and updates["auto_backup"] is not None:
+            current["auto_backup"] = bool(updates["auto_backup"])
 
-    if "theme" in updates and updates["theme"] is not None:
-        if updates["theme"] not in THEME_IDS:
-            raise ValueError(f"theme must be one of {THEME_IDS}")
-        current["theme"] = updates["theme"]
-    if "widget" in updates and updates["widget"] is not None:
-        if not isinstance(updates["widget"], dict):
-            raise ValueError("widget must be an object")
-        current["widget"] = _validate_widget_update(
-            updates["widget"], _sanitize_widget(current.get("widget"))
-        )
+        if "theme" in updates and updates["theme"] is not None:
+            if updates["theme"] not in THEME_IDS:
+                raise ValueError(f"theme must be one of {THEME_IDS}")
+            current["theme"] = updates["theme"]
+        if "widget" in updates and updates["widget"] is not None:
+            if not isinstance(updates["widget"], dict):
+                raise ValueError("widget must be an object")
+            current["widget"] = _validate_widget_update(
+                updates["widget"], _sanitize_widget(current.get("widget"))
+            )
 
-    path = _app_settings_path()
-    try:
-        await asyncio.to_thread(
-            lambda: (path.parent.mkdir(parents=True, exist_ok=True),
-                     path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8"))
-        )
-    except OSError as e:
-        raise RuntimeError(f"Failed to persist settings: {e}") from e
-    return get_app_settings()
+        path = _app_settings_path()
+        try:
+            await asyncio.to_thread(_write_settings_file, path, current)
+        except OSError as e:
+            raise RuntimeError(f"Failed to persist settings: {e}") from e
+        return get_app_settings()
 
 
 # ── Retention ───────────────────────────────────────────────────

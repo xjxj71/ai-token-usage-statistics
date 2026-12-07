@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.api.deps import require_local_or_key
 from backend.api.stream import notify_event
 from backend.maintenance import get_app_settings, update_app_settings
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["widget"])
 
@@ -33,6 +29,9 @@ async def put_widget_settings(body: WidgetSettingsUpdate, request: Request):
     require_local_or_key(request)
     # exclude_unset：bounds 显式 null（重置）与未传要区分开
     widget_updates = body.model_dump(exclude_unset=True)
+    if not widget_updates:
+        # 空更新：跳过无意义的写盘与广播
+        return {"status": "ok", "settings": get_app_settings()["widget"]}
     try:
         effective = await update_app_settings({"widget": widget_updates})
     except (ValueError, RuntimeError) as e:

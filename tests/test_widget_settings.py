@@ -1,5 +1,6 @@
 """Widget/theme settings store: defaults, partial merge, validation."""
 
+import asyncio
 import json
 
 import pytest
@@ -127,3 +128,18 @@ async def test_unknown_widget_key_rejected(settings_file):
 async def test_widget_non_dict_rejected(settings_file):
     with pytest.raises(ValueError):
         await maintenance.update_app_settings({"widget": "bad"})
+
+
+@pytest.mark.unit
+async def test_concurrent_updates_no_lost_write(settings_file):
+    # 读文件与写盘之间会让出事件循环（to_thread）；无锁时三个并发更新
+    # 各自读到同一旧快照，后写覆盖先写 → 丢失更新。
+    await asyncio.gather(
+        maintenance.update_app_settings({"theme": "obsidian"}),
+        maintenance.update_app_settings({"widget": {"on_top": False}}),
+        maintenance.update_app_settings({"widget": {"cards": ["today_tokens"]}}),
+    )
+    s = maintenance.get_app_settings()
+    assert s["theme"] == "obsidian"
+    assert s["widget"]["on_top"] is False
+    assert s["widget"]["cards"] == ["today_tokens"]
