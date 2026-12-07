@@ -50,5 +50,9 @@ def test_read_instance_state_tolerates_garbage(monkeypatch, tmp_path):
 
 
 @pytest.mark.unit
-def test_resolve_existing_base_url_default():
+def test_resolve_existing_base_url_default(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "is_frozen", lambda: False)
+    monkeypatch.setattr(paths, "portable_mode", lambda: False)
+    monkeypatch.setattr(paths, "app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths, "data_dir", lambda: tmp_path / "data")
     assert tray_app.resolve_existing_base_url() == "http://127.0.0.1:8001"
