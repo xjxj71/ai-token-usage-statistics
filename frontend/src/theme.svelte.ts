@@ -77,6 +77,8 @@ let themeFetchSeq = 0;
 
 /** SSE settings_changed(theme) 或启动时调用：重读后端主题，仅应用最新一次请求的结果 */
 export function syncThemeFromBackend() {
+  // 自身 PUT 在途/待发送时跳过回声同步，避免发起端被瞬态回改（任务 9 审查建议）
+  if (themePutInFlight || pendingTheme !== null) return;
   const seq = ++themeFetchSeq;
   fetchTheme()
     .then((t) => {

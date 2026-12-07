@@ -1,0 +1,270 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    fetchSummary, fetchCacheRatio, fetchQuota, fetchConfig, fetchAgents,
+    fetchAgentStatus, fetchWidgetSettings, updateWidgetSettings,
+    createEventSource,
+    type AgentStatusItem, type WidgetSettings,
+  } from "./api/client";
+  import { formatNumber } from "./motion";
+  import { agentColor, syncThemeFromBackend } from "./theme.svelte.ts";
+  import type { SummaryResponse, QuotaSnapshot } from "./types";
+  import WidgetCard from "./components/widget/WidgetCard.svelte";
+  import AgentStatusRow from "./components/widget/AgentStatusRow.svelte";
+  import WidgetSettingsPanel from "./components/widget/WidgetSettings.svelte";
+
+  let summary = $state<SummaryResponse | null>(null);
+  let cacheRatio = $state(0);
+  let quotaItems = $state<QuotaSnapshot[]>([]);
+  let rate = $state(7.25);
+  let statuses = $state<AgentStatusItem[]>([]);
+  let knownAgents = $state<string[]>([]);
+  let settings = $state<WidgetSettings>({
+    cards: ["today_tokens", "today_cost", "cache_ratio", "request_count"],
+    agents: [], on_top: true, bounds: null,
+  });
+  let showSettings = $state(false);
+  let connected = $state(false);
+  let updatedAt = $state("");
+  let now = $state(Date.now());
+
+  const ALL_CARDS = [
+    { id: "today_tokens", label: "今日 Token" },
+    { id: "today_cost", label: "今日费用" },
+    { id: "cache_ratio", label: "缓存命中率" },
+    { id: "request_count", label: "请求次数" },
+    { id: "quota_summary", label: "套餐余量" },
+    { id: "agent_top", label: "Agent 用量 Top" },
+  ];
+
+  // agents=[] 语义为默认（有数据的全部 agent）；全部取消勾选会回到默认
+  const monitoredAgents = $derived(settings.agents.length ? settings.agents : knownAgents);
+  const visibleStatuses = $derived(statuses.filter((s) => monitoredAgents.includes(s.agent)));
+  const allAgentIds = $derived(statuses.length ? statuses.map((s) => s.agent) : knownAgents);
+  const agentTotals = $derived.by(() => {
+    const m = new Map<string, number>();
+    for (const b of summary?.breakdown ?? []) {
+      m.set(b.agent, (m.get(b.agent) ?? 0) + b.input_tokens + b.output_tokens + b.cache_read_tokens + b.cache_write_tokens);
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  });
+  const maxAgentTokens = $derived(agentTotals.length ? agentTotals[0][1] : 1);
+  const has = (id: string) => settings.cards.includes(id);
+
+  function delta(key: "total_tokens" | "cost_usd" | "call_count"): string {
+    const prev = summary?.previous;
+    if (!summary || !prev || !prev[key]) return "";
+    const d = ((summary[key] - prev[key]) / prev[key]) * 100;
+    return `${d >= 0 ? "↑" : "↓"} ${Math.abs(d).toFixed(1)}% 较昨日`;
+  }
+
+  async function loadAll() {
+    try {
+      const [s, c, q] = await Promise.all([
+        fetchSummary({ range: "today", group_by: "agent", compare: "true" }),
+        fetchCacheRatio({ range: "today" }),
+        fetchQuota().catch(() => ({ items: [] as QuotaSnapshot[], total: 0 })),
+      ]);
+      summary = s;
+      cacheRatio = c.overall_cache_ratio ?? 0;
+      quotaItems = q.items ?? [];
+      updatedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    } catch (e) {
+      console.warn("widget load failed", e);
+    }
+  }
+
+  onMount(() => {
+    fetchConfig().then((c) => (rate = c.usd_to_cny_rate)).catch(() => {});
+    fetchAgents().then((a) => (knownAgents = a)).catch(() => {});
+    fetchWidgetSettings().then((s) => (settings = s)).catch(() => {});
+    syncThemeFromBackend();
+    fetchAgentStatus().then((r) => (statuses = r.agents)).catch(() => {});
+    loadAll();
+    const es = createEventSource(
+      () => loadAll(),
+      () => (connected = false),
+      () => (connected = true),
+      (event: any) => {
+        if (event?.type === "agent_status") {
+          statuses = event.agents;
+        } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
+          syncThemeFromBackend();
+        }
+        // keys 仅含 widget 的事件忽略：那是自身写入触发的，避免回环
+      },
+    );
+    const tick = setInterval(() => (now = Date.now()), 30_000);
+    return () => {
+      es.close();
+      clearInterval(tick);
+    };
+  });
+
+  function saveSettings(patch: Partial<WidgetSettings>) {
+    settings = { ...settings, ...patch };
+    updateWidgetSettings(patch).catch(() => {});
+  }
+  function toggleCard(id: string) {
+    const cards = settings.cards.includes(id)
+      ? settings.cards.filter((c) => c !== id)
+      : [...settings.cards, id];
+    saveSettings({ cards });
+  }
+  function toggleAgent(id: string) {
+    const base = monitoredAgents;
+    const agents = base.includes(id) ? base.filter((a) => a !== id) : [...base, id];
+    saveSettings({ agents });
+  }
+  function toggleOnTop() {
+    const v = !settings.on_top;
+    saveSettings({ on_top: v });
+    (window as any).pywebview?.api?.set_on_top(v);
+  }
+  function closeWidget() {
+    (window as any).pywebview?.api?.close_widget();
+  }
+</script>
+
+<div class="widget">
+  <header class="w-head">
+    <span class="w-title">≡ Token 统计</span>
+    <span class="w-actions">
+      <button class="w-btn" title="设置" onmousedown={(e) => e.stopPropagation()} onclick={() => (showSettings = !showSettings)}>⚙</button>
+      <button class="w-btn" class:active={settings.on_top} title="置顶" onmousedown={(e) => e.stopPropagation()} onclick={toggleOnTop}>📌</button>
+      <button class="w-btn" title="关闭" onmousedown={(e) => e.stopPropagation()} onclick={closeWidget}>✕</button>
+    </span>
+  </header>
+
+  {#if showSettings}
+    <WidgetSettingsPanel
+      cards={ALL_CARDS}
+      selectedCards={settings.cards}
+      agents={allAgentIds}
+      selectedAgents={monitoredAgents}
+      onTop={settings.on_top}
+      onToggleCard={toggleCard}
+      onToggleAgent={toggleAgent}
+      onToggleOnTop={toggleOnTop}
+    />
+  {/if}
+
+  <section class="w-cards">
+    {#if has("today_tokens")}
+      <WidgetCard label="今日 Token" value={summary ? formatNumber(summary.total_tokens) : "—"} sub={delta("total_tokens")} />
+    {/if}
+    {#if has("today_cost")}
+      <WidgetCard label="今日费用" value={summary ? `¥ ${(summary.cost_usd * rate).toFixed(2)}` : "—"} sub={delta("cost_usd")} />
+    {/if}
+    {#if has("cache_ratio")}
+      <WidgetCard label="缓存命中率" value={`${(cacheRatio * 100).toFixed(1)}%`} />
+    {/if}
+    {#if has("request_count")}
+      <WidgetCard label="请求次数" value={summary ? formatNumber(summary.call_count) : "—"} />
+    {/if}
+  </section>
+
+  {#if has("quota_summary") && quotaItems.length}
+    <section class="w-quota">
+      {#each quotaItems as q (q.provider)}
+        <div class="q-row">
+          <span class="q-name">{q.display_name}</span>
+          {#if q.source === "error"}
+            <span class="q-err">获取失败</span>
+          {:else if q.main_window}
+            <span class="q-bar"><i style="width:{Math.round((1 - q.main_window.ratio) * 100)}%"></i></span>
+            <span class="q-pct">{Math.round((1 - q.main_window.ratio) * 100)}%</span>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {/if}
+
+  {#if has("agent_top") && agentTotals.length}
+    <section class="w-top">
+      {#each agentTotals as [agent, tokens] (agent)}
+        <div class="t-row">
+          <span class="t-name" style="color:{agentColor(agent)}">{agent}</span>
+          <span class="t-bar"><i style="width:{(tokens / maxAgentTokens) * 100}%;background:{agentColor(agent)}"></i></span>
+          <span class="t-val">{formatNumber(tokens)}</span>
+        </div>
+      {/each}
+    </section>
+  {/if}
+
+  <section class="w-status">
+    <div class="w-sec-title">Agent 状态</div>
+    {#each visibleStatuses as s (s.agent)}
+      <AgentStatusRow status={s} {now} />
+    {:else}
+      <div class="w-empty">暂无勾选的 agent</div>
+    {/each}
+  </section>
+
+  <footer class="w-foot">
+    <span class="w-conn" class:ok={connected}>{connected ? "🟢 实时连接" : "⚪ 连接断开"}</span>
+    <span>{updatedAt}</span>
+  </footer>
+</div>
+
+<style>
+  .widget {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    min-height: 100vh;
+    box-sizing: border-box;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    user-select: none;
+  }
+  .w-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: grab;
+  }
+  .w-title { font-weight: 700; font-size: 13px; color: var(--text-2); }
+  .w-actions { display: flex; gap: 2px; }
+  .w-btn {
+    background: none;
+    border: none;
+    color: var(--text-3);
+    font-size: 12px;
+    padding: 2px 5px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .w-btn:hover { background: var(--card-hover); color: var(--text); }
+  .w-btn.active { color: var(--primary); }
+  .w-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .w-quota, .w-top, .w-status {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 7px 10px;
+  }
+  .q-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
+  .q-name { color: var(--text-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .q-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(var(--border-rgb), 0.6); overflow: hidden; }
+  .q-bar i { display: block; height: 100%; background: var(--primary); border-radius: 3px; }
+  .q-pct { color: var(--text); font-variant-numeric: tabular-nums; flex: none; }
+  .q-err { color: var(--red); font-size: 10px; }
+  .t-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
+  .t-name { flex: none; width: 74px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .t-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(var(--border-rgb), 0.6); overflow: hidden; }
+  .t-bar i { display: block; height: 100%; border-radius: 3px; }
+  .t-val { flex: none; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .w-sec-title { font-size: 10px; color: var(--text-3); margin-bottom: 3px; letter-spacing: 0.05em; }
+  .w-empty { font-size: 11px; color: var(--text-3); padding: 4px 0; }
+  .w-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--text-3);
+    padding-top: 2px;
+  }
+  .w-conn.ok { color: var(--green); }
+</style>
