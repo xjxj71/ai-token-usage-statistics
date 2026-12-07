@@ -86,12 +86,15 @@ if sys.platform == "win32":
                 raise SystemExit(f"missing OpenSSL DLL for conda _ssl.pyd: {_src}")
             _extra_binaries.append((str(_src), "."))
 
-# pywebview (EdgeChromium) 与 pythonnet 的原生 DLL；包不存在时静默跳过。
-for _pkg in ("webview", "pythonnet", "clr"):
+# pywebview (EdgeChromium) 与 pythonnet 的原生 DLL；包缺失（ImportError）静默跳过，
+# 其它异常打印 WARNING。clr 是模块非包，其 ClrLoader.dll 由 hook-clr_loader 收编，不在此循环。
+for _pkg in ("webview", "pythonnet"):
     try:
         _extra_binaries += collect_dynamic_libs(_pkg)
-    except Exception:
+    except ImportError:
         pass
+    except Exception as e:
+        print(f"WARNING: collect_dynamic_libs({_pkg}) failed: {e}")
 
 a = Analysis(
     [str(ROOT / "backend" / "tray_app.py")],
