@@ -3,7 +3,8 @@
   import { uiState, setView } from "./ui.svelte.ts";
   import { cursorGlow } from "./motion";
   import type { SummaryResponse, UsageResponse, FilterState, TimeRange, TrendResponse, CacheRatioResponse, SessionsResponse, TokenRecord } from "./types";
-  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout } from "./api/client";
+  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchTheme } from "./api/client";
+  import { applyRemoteTheme } from "./theme.svelte.ts";
   import { buildParams } from "./api/params";
   import { csvEscape } from "./utils/csv";
   import TimeRangeTabs from "./components/TimeRangeTabs.svelte";
@@ -270,6 +271,11 @@
       },
       () => {
         sseConnected = true;
+      },
+      (event: any) => {
+        if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
+          fetchTheme().then((t) => applyRemoteTheme(t)).catch(() => {});
+        }
       },
     );
 

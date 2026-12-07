@@ -69,6 +69,7 @@ export function createEventSource(
   onMessage: (data: unknown) => void,
   onError?: () => void,
   onOpen?: () => void,
+  onEvent?: (data: any) => void,
 ): { close: () => void } {
   const DEBOUNCE_MS = 3000;
   // When the server closes the stream for good (polling disabled), probe
@@ -115,6 +116,9 @@ export function createEventSource(
           scheduleProbe();
           return;
         }
+        // Typed events for the widget / theme sync (agent_status,
+        // settings_changed). new_records keeps its debounced path below.
+        onEvent?.(parsed);
         // Heartbeats (no new data) keep the connection alive — reloading the
         // whole dashboard on each of them burned CPU around the clock in the
         // packaged tray app, whose tab stays open for days.
@@ -303,4 +307,60 @@ export async function runCleanup(days?: number): Promise<CleanupResult> {
   const res = await fetchWithTimeout(`${BASE}/maintenance/cleanup${qs}`, { method: "POST" });
   if (!res.ok) throw await parseErr(res, "清理失败");
   return (await res.json()).result;
+}
+
+// ── Desktop widget ─────────────────────────────────────────
+
+export interface AgentStatusItem {
+  agent: string;
+  state: "running" | "completed" | "idle";
+  last_activity: string | null;
+  source: string;
+}
+
+export interface AgentStatusResponse {
+  generated_at: string;
+  agents: AgentStatusItem[];
+}
+
+export interface WidgetBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WidgetSettings {
+  cards: string[];
+  agents: string[];
+  on_top: boolean;
+  bounds: WidgetBounds | null;
+}
+
+export async function fetchAgentStatus(): Promise<AgentStatusResponse> {
+  const res = await fetchWithTimeout(`${BASE}/agent-status`);
+  if (!res.ok) throw new Error(`Agent 状态请求失败: ${res.status}`);
+  return (await res.json()) as AgentStatusResponse;
+}
+
+export async function fetchWidgetSettings(): Promise<WidgetSettings> {
+  const res = await fetchWithTimeout(`${BASE}/widget/settings`);
+  if (!res.ok) throw new Error(`小组件设置请求失败: ${res.status}`);
+  return (await res.json()) as WidgetSettings;
+}
+
+export async function updateWidgetSettings(patch: Partial<WidgetSettings>): Promise<WidgetSettings> {
+  const res = await fetchWithTimeout(`${BASE}/widget/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await parseErr(res, "保存小组件设置失败");
+  return (await res.json()).settings as WidgetSettings;
+}
+
+export async function fetchTheme(): Promise<string> {
+  const res = await fetchWithTimeout(`${BASE}/theme`);
+  if (!res.ok) throw new Error(`主题请求失败: ${res.status}`);
+  return (await res.json()).theme as string;
 }

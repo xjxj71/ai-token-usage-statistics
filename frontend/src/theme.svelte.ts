@@ -29,14 +29,26 @@ function initialTheme(): ThemeId {
 
 export const themeState = $state({ current: initialTheme() });
 
-export function setTheme(id: ThemeId) {
+/** 应用远端（SSE）主题：只写本地，不再 PUT，避免回环 */
+export function applyRemoteTheme(id: string) {
+  if (!VALID.has(id as ThemeId) || id === themeState.current) return;
   document.documentElement.dataset.theme = id;
   try {
     localStorage.setItem(STORAGE_KEY, id);
   } catch {
     // 忽略持久化失败
   }
-  themeState.current = id;
+  themeState.current = id as ThemeId;
+}
+
+export function setTheme(id: ThemeId) {
+  applyRemoteTheme(id);
+  // 同步到后端：小组件（WebView2 独立 profile，localStorage 不共享）靠 SSE 跟随
+  fetch("/api/theme", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme: id }),
+  }).catch(() => {});
 }
 
 function cssVar(name: string): string {
