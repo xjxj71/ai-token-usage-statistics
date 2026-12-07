@@ -124,6 +124,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.1.18] - 2026-12-08
+
+### Added
+- **桌面小组件**：托盘右键菜单一键开关的无边框置顶小窗（pywebview / WebView2，独立子进程，不占用主面板）
+  - 6 种可选统计卡片实时数据：今日 Token / 今日费用 / 缓存命中率 / 请求次数 / 套餐余量 / Agent 用量 Top，勾选自由组合，SSE 推送刷新
+  - 勾选 agent 的会话状态监控：运行中 / 已完成 / 空闲 实时徽标（5s 状态循环 + SSE 推送；ZCode/Hermes 精确信号、进程扫描、会话 mtime 多源推导）
+  - 主题跟随主应用（五套主题同步切换）；窗口位置记忆（拖动后持久化，下次打开还原）
+
+### Changed
+- **设置并发安全**：设置写路径加锁 + 原子替换，消除并发 PUT 丢失更新；前端设置 PUT 防抖合并队列 + 失败校正，主题同步 latest-wins
+- **覆盖索引**：新增 `token_usage(agent, timestamp)` 覆盖索引，加速状态监控的按 agent 最新时间戳查询
+- **SSE 事件泛化**：事件队列改为 typed dict 并新增 `notify_event`，支撑 `agent_status` / `settings_changed` 等小组件推送
+
 ## [0.4.0] - 2026-07-08
 
 ### Added
