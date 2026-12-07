@@ -1011,6 +1011,8 @@ def _hermes_exact(agent: str) -> bool:
 
     state = _read_state_file().get(agent, {})
     return bool(state.get("open_session_ids"))
+# 勘误（任务 5 质量审查）：已重命名为 _hermes_exact_sync（阻塞读统一 _sync 后缀），
+# 任务 6 调用侧经 asyncio.to_thread；另补 token_usage(agent,timestamp) 覆盖索引。
 
 
 def _scan_processes_sync() -> set[str]:
@@ -1127,6 +1129,7 @@ def quiet_signals(monkeypatch):
         return False
 
     monkeypatch.setattr(agent_status, "_zcode_exact", _no_zcode)
+    monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
     monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: set())
     monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: True)
     monkeypatch.setattr(ClaudeCodeCollector, "last_activity_hint", lambda self: None)
@@ -1194,7 +1197,7 @@ async def test_status_loop_pushes_only_on_change(monkeypatch, quiet_signals):
 
 - [ ] **步骤 3：实现**
 
-`backend/monitor/agent_status.py` 末尾追加：
+`backend/monitor/agent_status.py` 顶部补 `import time`（任务 5 因未使用省略了它），末尾追加：
 
 ```python
 # ── Snapshot + monitor loop ─────────────────────────────────
@@ -1225,7 +1228,7 @@ async def compute_status() -> list[AgentStatus]:
         if name == "zcode":
             exact = zcode_running
         elif name in ("hermes", "hermes-win"):
-            exact = _hermes_exact(name)
+            exact = await asyncio.to_thread(_hermes_exact_sync, name)
         else:
             exact = False
         is_wsl_agent = name in WSL_AGENTS
