@@ -272,7 +272,7 @@ async def test_db_last_activity_smoke(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def quiet_signals(monkeypatch):
+def quiet_signals(monkeypatch, tmp_path):
     """Hermetic signals: no real process scan / WSL / ZCode db touches."""
     from backend.collectors.claude_code import ClaudeCodeCollector
     from backend.monitor import agent_status
@@ -280,6 +280,7 @@ def quiet_signals(monkeypatch):
     async def _no_zcode():
         return False
 
+    monkeypatch.setattr(settings, "collector_state_path", tmp_path / "state.json")
     monkeypatch.setattr(agent_status, "_zcode_exact", _no_zcode)
     monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
     monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: set())
@@ -318,7 +319,7 @@ async def test_status_loop_pushes_only_on_change(monkeypatch, quiet_signals):
     from backend.monitor import agent_status
 
     monkeypatch.setattr(agent_status, "_last_states", {})
-    monkeypatch.setattr(settings, "status_poll_seconds", 0)
+    monkeypatch.setattr(settings, "status_poll_seconds", 0.01)
     statuses = [agent_status.AgentStatus("zcode", "running", None, "exact")]
 
     async def fake_compute():
@@ -337,3 +338,77 @@ async def test_status_loop_pushes_only_on_change(monkeypatch, quiet_signals):
     finally:
         agent_status.stop_status_monitor()
         stream._subscribers.discard(q)
+
+
+@pytest.mark.integration
+async def test_compute_status_hint_db_merge(client, quiet_signals, monkeypatch):
+    """hint 与 db 取较新者：①hint 新→取 hint ②hint 旧→取 db ③无 db 行→取 hint。"""
+    import time
+
+    from backend.collectors.zcode import ZcodeCollector
+    from backend.db import database as db_module
+    from backend.db.models import TokenRecord, insert_records
+    from backend.monitor.agent_status import _iso
+
+    base = int(time.time())
+    db = await db_module.get_db()
+    hint_box = {"value": float(base - 10)}
+    monkeypatch.setattr(ZcodeCollector, "last_activity_hint", lambda self: hint_box["value"])
+
+    async def _zcode_last_activity():
+        r = await client.get("/api/agent-status")
+        assert r.status_code == 200
+        return {a["agent"]: a for a in r.json()["agents"]}["zcode"]["last_activity"]
+
+    # ① hint 新于 db 行 → 取 hint
+    await insert_records(db, [TokenRecord(timestamp=_iso(base - 300), agent="zcode", model="m")])
+    assert await _zcode_last_activity() == _iso(base - 10)
+
+    # ② hint 旧于 db 行 → 取 db
+    hint_box["value"] = float(base - 600)
+    await insert_records(db, [TokenRecord(timestamp=_iso(base - 20), agent="zcode", model="m")])
+    assert await _zcode_last_activity() == _iso(base - 20)
+
+    # ③ db 无该 agent 行 → 取 hint
+    await db.execute("DELETE FROM token_usage WHERE agent='zcode'")
+    await db.commit()
+    hint_box["value"] = float(base - 40)
+    assert await _zcode_last_activity() == _iso(base - 40)
+
+
+@pytest.mark.integration
+async def test_compute_status_wsl_stopped_contract(client, quiet_signals, monkeypatch):
+    """WSL 停止只短路 WSL_AGENTS；Windows 原生 agent（zcode）不受影响。"""
+    from datetime import UTC, datetime
+
+    from backend.db import database as db_module
+    from backend.db.models import TokenRecord, insert_records
+
+    monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: False)
+    db = await db_module.get_db()
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    await insert_records(db, [
+        TokenRecord(timestamp=recent, agent="zcode", model="m"),
+        TokenRecord(timestamp=recent, agent="claude-code", model="m"),
+    ])
+
+    r = await client.get("/api/agent-status")
+    assert r.status_code == 200
+    agents = {a["agent"]: a for a in r.json()["agents"]}
+    assert agents["zcode"]["state"] == "running"
+    assert agents["claude-code"]["state"] == "idle"
+    assert agents["claude-code"]["source"] == "none"
+
+
+@pytest.mark.unit
+def test_hermes_exact_unreadable_state_degrades(monkeypatch):
+    """状态文件不可读/非法 UTF-8：降级 False，不让 REST 500 或整轮中止。"""
+    from backend.collectors import base
+    from backend.monitor import agent_status
+
+    for exc in (OSError("disk gone"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")):
+        def broken(exc=exc):
+            raise exc
+
+        monkeypatch.setattr(base, "_read_state_file", broken)
+        assert agent_status._hermes_exact_sync("hermes") is False

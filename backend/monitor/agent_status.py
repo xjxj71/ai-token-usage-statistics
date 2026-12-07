@@ -158,8 +158,14 @@ async def _zcode_exact() -> bool:
 def _hermes_exact_sync(agent: str) -> bool:
     from backend.collectors.base import _read_state_file
 
-    state = _read_state_file().get(agent, {})
-    return bool(state.get("open_session_ids"))
+    try:
+        state = _read_state_file().get(agent, {})
+        return bool(state.get("open_session_ids"))
+    except (OSError, ValueError) as e:
+        # ValueError 覆盖非法 UTF-8（UnicodeDecodeError）；降级 False，
+        # 不让 REST 500 或整轮监控中止。共享 helper 保持不动。
+        logger.warning("agent-status: hermes state read failed: %s", e)
+        return False
 
 
 def _scan_processes_sync() -> set[str]:
@@ -242,6 +248,7 @@ async def compute_status() -> list[AgentStatus]:
 
 
 _task: asyncio.Task | None = None
+# stop 有意不清空 _last_states：新客户端初始态走 REST；重启后状态未变不推是预期语义。
 _last_states: dict[str, dict] = {}
 
 
@@ -267,6 +274,7 @@ async def _status_loop() -> None:
 def start_status_monitor() -> bool:
     global _task
     if _task is not None:
+        logger.warning("start_status_monitor() called while monitor is already active; ignoring duplicate start")
         return False
     _task = asyncio.get_running_loop().create_task(_status_loop())
     return True
