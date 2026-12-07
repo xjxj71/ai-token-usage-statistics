@@ -21,7 +21,11 @@ _subscribers: set[asyncio.Queue[dict]] = set()
 
 
 def notify_event(payload: dict) -> None:
-    """Fan out a typed SSE event to every connected client."""
+    """Fan out a typed SSE event to every connected client.
+
+    The payload must be JSON-serializable and is treated as read-only after
+    fan-out: the same dict object is shared across all client queues.
+    """
     for q in list(_subscribers):
         q.put_nowait(payload)
 
