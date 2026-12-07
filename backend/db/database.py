@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 
 CREATE INDEX IF NOT EXISTS idx_token_usage_ts      ON token_usage(timestamp);
 CREATE INDEX IF NOT EXISTS idx_token_usage_agent   ON token_usage(agent);
+-- Covering index for the status monitor's per-agent MAX(timestamp) query
+-- (avoids table lookups on the shared connection; additive for existing dbs).
+CREATE INDEX IF NOT EXISTS idx_token_usage_agent_ts ON token_usage(agent, timestamp);
 CREATE INDEX IF NOT EXISTS idx_token_usage_model   ON token_usage(model);
 CREATE INDEX IF NOT EXISTS idx_token_usage_comp    ON token_usage(timestamp, agent, model);
 CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage(agent, session_id);

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from backend.collectors.zcode import _source_signature
 from backend.config import settings
 
 logger = logging.getLogger(__name__)
@@ -142,8 +143,6 @@ _zcode_cache: dict = {"sig": None, "running": False}
 
 
 async def _zcode_exact() -> bool:
-    from backend.collectors.zcode import _source_signature
-
     src = Path(settings.zcode_db_path)
     sig = await asyncio.to_thread(_source_signature, src)
     if sig is not None and sig == _zcode_cache["sig"]:
@@ -155,7 +154,7 @@ async def _zcode_exact() -> bool:
     return running
 
 
-def _hermes_exact(agent: str) -> bool:
+def _hermes_exact_sync(agent: str) -> bool:
     from backend.collectors.base import _read_state_file
 
     state = _read_state_file().get(agent, {})

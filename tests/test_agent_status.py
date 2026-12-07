@@ -112,8 +112,8 @@ def test_hermes_exact_from_collector_state(monkeypatch):
         base, "_read_state_file",
         lambda: {"hermes": {"open_session_ids": ["s1"]}, "hermes-win": {}},
     )
-    assert agent_status._hermes_exact("hermes") is True
-    assert agent_status._hermes_exact("hermes-win") is False
+    assert agent_status._hermes_exact_sync("hermes") is True
+    assert agent_status._hermes_exact_sync("hermes-win") is False
 
 
 @pytest.mark.unit
@@ -164,3 +164,105 @@ def test_base_collector_hint_default_none():
     from backend.collectors.zcode import ZcodeCollector
 
     assert ZcodeCollector().last_activity_hint() is None
+
+
+@pytest.mark.unit
+async def test_zcode_exact_cache_branches(monkeypatch):
+    from backend.monitor import agent_status
+
+    calls = {"sig": 0, "query": 0}
+    sig_box = {"value": (1, 2, 3, 4)}
+    query_box = {"value": True}
+
+    def fake_sig(src):
+        calls["sig"] += 1
+        return sig_box["value"]
+
+    def fake_query(db_path):
+        calls["query"] += 1
+        return query_box["value"]
+
+    monkeypatch.setattr(agent_status, "_source_signature", fake_sig)
+    monkeypatch.setattr(agent_status, "_zcode_running_sync", fake_query)
+
+    def reset_cache():
+        monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
+
+    # ① Signature hits the cache: the db copy/query is skipped entirely.
+    reset_cache()
+    agent_status._zcode_cache.update(sig=(1, 2, 3, 4), running=True)
+    assert await agent_status._zcode_exact() is True
+    assert calls["query"] == 0
+
+    # ② Query unavailable (None): degrade to False, cache stays untouched.
+    reset_cache()
+    calls.update(sig=0, query=0)
+    query_box["value"] = None
+    assert await agent_status._zcode_exact() is False
+    assert calls["query"] == 1
+    assert agent_status._zcode_cache == {"sig": None, "running": False}
+
+    # ③ Signature changed: re-query, refresh the cache; next call hits it.
+    reset_cache()
+    calls.update(sig=0, query=0)
+    agent_status._zcode_cache.update(sig=(0, 0, 0, 0), running=False)
+    sig_box["value"] = (9, 9, 9, 9)
+    query_box["value"] = True
+    assert await agent_status._zcode_exact() is True
+    assert calls["query"] == 1
+    assert agent_status._zcode_cache == {"sig": (9, 9, 9, 9), "running": True}
+    assert await agent_status._zcode_exact() is True
+    assert calls["query"] == 1  # second call served from cache
+
+
+@pytest.mark.unit
+def test_claude_hint_wsl_guard(monkeypatch):
+    from backend.collectors.claude_code import ClaudeCodeCollector
+    from backend.config import settings
+
+    monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: False)
+
+    def forbidden_state(self):
+        raise AssertionError("WSL stopped: hint must not read collector state")
+
+    def forbidden_unc(self):
+        raise AssertionError("WSL stopped: hint must not touch the UNC projects dir")
+
+    monkeypatch.setattr(ClaudeCodeCollector, "_load_state", forbidden_state)
+    monkeypatch.setattr(type(settings), "claude_projects_dir", property(forbidden_unc))
+    assert ClaudeCodeCollector().last_activity_hint() is None
+
+
+@pytest.mark.unit
+async def test_db_last_activity_smoke(tmp_path, monkeypatch):
+    from backend.config import settings
+    from backend.db import database as db_module
+    from backend.db.models import TokenRecord, insert_records
+    from backend.monitor.agent_status import _db_last_activity, _parse_ts
+
+    monkeypatch.setattr(settings, "db_path", tmp_path / "test.db")
+    await db_module.close_db()
+    await db_module.init_db()
+    try:
+        db = await db_module.get_db()
+        await insert_records(
+            db,
+            [
+                TokenRecord(timestamp="2027-01-15T10:00:00Z", agent="zcode", model="m"),
+                TokenRecord(timestamp="2027-01-15T12:00:00Z", agent="zcode", model="m"),
+                TokenRecord(timestamp="2027-01-15T11:00:00Z", agent="codex", model="m"),
+            ],
+        )
+        # Corrupt timestamp under its own agent: skipped, must not crash the pass.
+        await db.execute(
+            "INSERT INTO token_usage (timestamp, agent, model) "
+            "VALUES ('not-a-date', 'broken', 'm')"
+        )
+        await db.commit()
+        out = await _db_last_activity()
+        assert out == {
+            "zcode": _parse_ts("2027-01-15T12:00:00Z"),
+            "codex": _parse_ts("2027-01-15T11:00:00Z"),
+        }
+    finally:
+        await db_module.close_db()
