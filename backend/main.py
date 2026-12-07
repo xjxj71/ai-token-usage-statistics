@@ -23,6 +23,7 @@ from backend.api import (
     summary,
     trend,
     usage,
+    widget,
 )
 from backend.collectors.registry import start_polling, stop_polling
 from backend.config import settings
@@ -135,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(quota.router, prefix="/api")
     app.include_router(report.router, prefix="/api")
     app.include_router(maintenance.router, prefix="/api")
+    app.include_router(widget.router, prefix="/api")
 
     frontend_dist = paths.frontend_dist()
     if frontend_dist.exists():
