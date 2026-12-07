@@ -254,7 +254,7 @@
     flex-direction: column;
     gap: 8px;
     padding: 8px 10px 6px;
-    min-height: 100vh;
+    height: 100vh;
     box-sizing: border-box;
     background: var(--bg);
     color: var(--text);
