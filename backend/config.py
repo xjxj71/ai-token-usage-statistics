@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     collector_state_path: Path = Field(default_factory=paths.collector_state_path)
 
     poll_interval_seconds: int = 5
+
+    # Desktop-widget agent status derivation (spec §3.3)
+    status_active_window_seconds: int = 90
+    status_process_window_seconds: int = 600
+    status_completed_ttl_seconds: int = 1800
+    status_poll_seconds: int = 5
+
     host: str = "127.0.0.1"
     port: int = 8001
 
