@@ -14,7 +14,7 @@
   import WidgetSettingsPanel from "./components/widget/WidgetSettings.svelte";
 
   let summary = $state<SummaryResponse | null>(null);
-  let cacheRatio = $state(0);
+  let cacheRatio = $state<number | null>(null);
   let quotaItems = $state<QuotaSnapshot[]>([]);
   let rate = $state(7.25);
   let statuses = $state<AgentStatusItem[]>([]);
@@ -50,8 +50,9 @@
   });
   const maxAgentTokens = $derived(agentTotals.length ? agentTotals[0][1] : 1);
   const has = (id: string) => settings.cards.includes(id);
+  const quotaPct = (q: QuotaSnapshot) => Math.max(0, Math.min(100, Math.round((1 - (q.main_window?.ratio ?? 0)) * 100)));
 
-  function delta(key: "total_tokens" | "cost_usd" | "call_count"): string {
+  function delta(key: "total_tokens" | "cost_usd"): string {
     const prev = summary?.previous;
     if (!summary || !prev || !prev[key]) return "";
     const d = ((summary[key] - prev[key]) / prev[key]) * 100;
@@ -69,6 +70,8 @@
       cacheRatio = c.overall_cache_ratio ?? 0;
       quotaItems = q.items ?? [];
       updatedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      // 长驻窗口期间新 agent 进入默认监控（agents=[] 语义）
+      fetchAgents().then((a) => (knownAgents = a)).catch(() => {});
     } catch (e) {
       console.warn("widget load failed", e);
     }
@@ -87,7 +90,7 @@
       () => (connected = true),
       (event: any) => {
         if (event?.type === "agent_status") {
-          statuses = event.agents;
+          if (Array.isArray(event.agents)) statuses = event.agents;
         } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
         }
@@ -98,12 +101,44 @@
     return () => {
       es.close();
       clearInterval(tick);
+      if (settingsPutTimer) clearTimeout(settingsPutTimer);
     };
   });
 
+  // 设置 PUT：500ms 防抖 + latest-wins 合并队列（规格 §2.4），失败重拉服务端真值
+  let settingsPutTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPatch: Partial<WidgetSettings> = {};
+  let settingsPutInFlight = false;
+
   function saveSettings(patch: Partial<WidgetSettings>) {
-    settings = { ...settings, ...patch };
-    updateWidgetSettings(patch).catch(() => {});
+    settings = { ...settings, ...patch };          // 乐观 UI
+    pendingPatch = { ...pendingPatch, ...patch };  // 合并最新意图（latest-wins）
+    if (settingsPutTimer) clearTimeout(settingsPutTimer);
+    settingsPutTimer = setTimeout(flushSettings, 500);
+  }
+
+  function flushSettings() {
+    settingsPutTimer = null;
+    if (settingsPutInFlight) return;  // 在途：pending 保留，完成后继续
+    const patch = pendingPatch;
+    pendingPatch = {};
+    if (!Object.keys(patch).length) return;
+    settingsPutInFlight = true;
+    updateWidgetSettings(patch)
+      .then((effective) => {
+        // 无更新意图时用服务端生效值校正（含 native 侧写入的 bounds）
+        if (!Object.keys(pendingPatch).length && settingsPutTimer === null) {
+          settings = effective;
+        }
+      })
+      .catch(() => {
+        // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧
+        fetchWidgetSettings().then((s) => (settings = s)).catch(() => {});
+      })
+      .finally(() => {
+        settingsPutInFlight = false;
+        if (Object.keys(pendingPatch).length) flushSettings();
+      });
   }
   function toggleCard(id: string) {
     const cards = settings.cards.includes(id)
@@ -118,8 +153,14 @@
   }
   function toggleOnTop() {
     const v = !settings.on_top;
-    saveSettings({ on_top: v });
-    (window as any).pywebview?.api?.set_on_top(v);
+    const api = (window as any).pywebview?.api;
+    if (api?.set_on_top) {
+      // Python 侧 set_on_top 已持久化，避免双重 PUT
+      settings = { ...settings, on_top: v };
+      api.set_on_top(v);
+    } else {
+      saveSettings({ on_top: v });
+    }
   }
   function closeWidget() {
     (window as any).pywebview?.api?.close_widget();
@@ -157,7 +198,7 @@
       <WidgetCard label="今日费用" value={summary ? `¥ ${(summary.cost_usd * rate).toFixed(2)}` : "—"} sub={delta("cost_usd")} />
     {/if}
     {#if has("cache_ratio")}
-      <WidgetCard label="缓存命中率" value={`${(cacheRatio * 100).toFixed(1)}%`} />
+      <WidgetCard label="缓存命中率" value={cacheRatio === null ? "—" : `${(cacheRatio * 100).toFixed(1)}%`} />
     {/if}
     {#if has("request_count")}
       <WidgetCard label="请求次数" value={summary ? formatNumber(summary.call_count) : "—"} />
@@ -172,8 +213,8 @@
           {#if q.source === "error"}
             <span class="q-err">获取失败</span>
           {:else if q.main_window}
-            <span class="q-bar"><i style="width:{Math.round((1 - q.main_window.ratio) * 100)}%"></i></span>
-            <span class="q-pct">{Math.round((1 - q.main_window.ratio) * 100)}%</span>
+            <span class="q-bar"><i style="width:{quotaPct(q)}%"></i></span>
+            <span class="q-pct">{quotaPct(q)}%</span>
           {/if}
         </div>
       {/each}
@@ -197,7 +238,7 @@
     {#each visibleStatuses as s (s.agent)}
       <AgentStatusRow status={s} {now} />
     {:else}
-      <div class="w-empty">暂无勾选的 agent</div>
+      {#if !statuses.length}<div class="w-empty">加载中 / 暂无数据</div>{:else}<div class="w-empty">暂无勾选的 agent</div>{/if}
     {/each}
   </section>
 
@@ -246,6 +287,7 @@
     border-radius: 10px;
     padding: 7px 10px;
   }
+  .w-status { flex: 1; min-height: 0; overflow-y: auto; }
   .q-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
   .q-name { color: var(--text-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .q-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(var(--border-rgb), 0.6); overflow: hidden; }
