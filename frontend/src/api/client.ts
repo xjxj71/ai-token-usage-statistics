@@ -118,7 +118,13 @@ export function createEventSource(
         }
         // Typed events for the widget / theme sync (agent_status,
         // settings_changed). new_records keeps its debounced path below.
-        onEvent?.(parsed);
+        // Isolated: a consumer throwing must not skip the new_records
+        // debounce scheduling or be misreported as a parse error.
+        try {
+          onEvent?.(parsed);
+        } catch (e) {
+          console.warn("SSE event handler error:", e);
+        }
         // Heartbeats (no new data) keep the connection alive — reloading the
         // whole dashboard on each of them burned CPU around the clock in the
         // packaged tray app, whose tab stays open for days.
@@ -363,4 +369,16 @@ export async function fetchTheme(): Promise<string> {
   const res = await fetchWithTimeout(`${BASE}/theme`);
   if (!res.ok) throw new Error(`主题请求失败: ${res.status}`);
   return (await res.json()).theme as string;
+}
+
+export async function updateTheme(theme: string): Promise<void> {
+  const res = await fetchWithTimeout(`${BASE}/theme`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    console.warn("主题同步失败:", err.detail || res.status);
+  }
 }

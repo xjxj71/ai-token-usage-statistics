@@ -4,6 +4,8 @@
 // chartPalette()/agentColor() 内部读取 themeState.current，因此在 $effect
 // 或模板中调用它们会随主题切换自动重算。
 
+import { fetchTheme, updateTheme } from "./api/client";
+
 export type ThemeId = "classic" | "obsidian" | "daylight" | "amber" | "neon";
 
 export const THEME_LIST: { id: ThemeId; label: string; hint: string; dot: string }[] = [
@@ -41,14 +43,46 @@ export function applyRemoteTheme(id: string) {
   themeState.current = id as ThemeId;
 }
 
+// PUT latest-wins 串行队列：快速连续切主题时只保留最新意图，
+// 避免多个 PUT 乱序到达后端导致最终值不是用户最后选的主题。
+let themePutInFlight = false;
+let pendingTheme: ThemeId | null = null;
+
+function putThemeLatestWins(id: ThemeId) {
+  if (themePutInFlight) {
+    pendingTheme = id; // 只保留最新意图
+    return;
+  }
+  themePutInFlight = true;
+  updateTheme(id)
+    .catch(() => {})
+    .finally(() => {
+      themePutInFlight = false;
+      if (pendingTheme !== null) {
+        const next = pendingTheme;
+        pendingTheme = null;
+        putThemeLatestWins(next);
+      }
+    });
+}
+
 export function setTheme(id: ThemeId) {
   applyRemoteTheme(id);
   // 同步到后端：小组件（WebView2 独立 profile，localStorage 不共享）靠 SSE 跟随
-  fetch("/api/theme", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ theme: id }),
-  }).catch(() => {});
+  putThemeLatestWins(id);
+}
+
+// GET 单调序号防护：并发 sync 时旧响应后到不得覆盖新值。
+let themeFetchSeq = 0;
+
+/** SSE settings_changed(theme) 或启动时调用：重读后端主题，仅应用最新一次请求的结果 */
+export function syncThemeFromBackend() {
+  const seq = ++themeFetchSeq;
+  fetchTheme()
+    .then((t) => {
+      if (seq === themeFetchSeq) applyRemoteTheme(t);
+    })
+    .catch(() => {});
 }
 
 function cssVar(name: string): string {
