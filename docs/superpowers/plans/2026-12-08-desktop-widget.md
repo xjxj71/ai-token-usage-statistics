@@ -8,6 +8,13 @@
 
 **技术栈：** FastAPI + aiosqlite + pystray（现有）；新增 pywebview>=5（EdgeChromium）、psutil；Svelte 5 runes + Vite 6 多入口 + Tailwind 3。
 
+## 执行状态（2026-12-08 补记）
+
+- **任务 0-11 全部完成**，每任务经规格+质量双审查（含修复复审）。关键 commit：SSE 48168ab/6d99a55；设置 2a3df6b/1b7eeed/55444f8；API 4b264df/24fe006；推导 62b6cd7/26d851a；信号源 1f709db/62a1f36；监控 fde08d7/8a75691；窗口层 1bfd672/1e0cbca/887cf49；前端数据层 78ce0bd/56df624/0d682dd；界面 f26db76/75d808b；打包 cf58748/9656cc2/ad91518；冒烟修复 5576033/8b26cc6/bf3eea5；测试隔离 51afe5c。
+- **任务 12a 完成**：原生窗口冒烟 PASS（右下角渲染、4 卡+状态区+底栏）；bounds 持久化 PASS（SetWindowPos 后坐标精确落盘）；closing flush PASS（防抖窗内 WM_CLOSE 最终位置落盘）；进程表校准无误匹配/漏匹配；重建 0 ERROR；289 测试绿 + check 0 errors。
+- **最终整体审查**：发现跨任务契约 bug I-1（PROCESS_PATTERNS 键 "open-code" ≠ 注册 id "opencode"，opencode 进程信号静默失效）——修复 + 键集契约测试 + 重建（见任务 5 勘误）。残留观察（hermes 非 dict 守卫已顺手修；App unused import、回滚 GET 序号）留后续。
+- **任务 12b/12c 待用户确认**：安装版更新需同意退出运行中托盘（不未经同意动用户实例）；发布（合并/tag/GitHub Release）待指示。安装器定稿于 build/output/AI-Token-Usage-Setup-0.1.18.exe。
+
 **本机环境约定（来自项目记忆，务必遵守）：**
 - Python 一律用 `./.venv-win/Scripts/python.exe`（Git Bash 里 `python` 不在 PATH）。
 - 构建前 `export PATH="/f/Tools/InnoSetup:/f/nvm/nodejs:$PATH"`；`build_exe.py` 找不到 ISCC 会**警告后 exit 0 但不产安装器**——必须检查日志里的 `Successful compile`。
@@ -951,7 +958,7 @@ PROCESS_PATTERNS: dict[str, tuple[str, ...]] = {
     "qoder": ("qoder",),
     "hermes-win": ("hermes",),
     "mimo-code": ("mimo",),
-    "open-code": ("opencode",),
+    "opencode": ("opencode",),  # 勘误（最终整体审查 I-1）：原稿键 "open-code" 与注册 id "opencode" 不一致，进程信号静默失效；已修并补键集契约测试
     "openclaude": ("openclaude",),
     "hanako": ("hanako",),
 }
