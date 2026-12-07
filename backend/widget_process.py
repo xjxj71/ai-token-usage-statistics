@@ -1,0 +1,171 @@
+"""Desktop-widget child process: frameless always-on-top WebView2 window.
+
+Launched by the tray via ``ai-token-usage.exe --widget`` (or
+``python -m backend.tray_app --widget`` in dev). Discovers the running
+server through data/instance.json, hosts /widget.html, persists window
+bounds, and exits when the window closes.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import logging
+import sys
+import threading
+import urllib.request
+
+logger = logging.getLogger(__name__)
+
+WIDGET_MUTEX_NAME = "Local\\AiTokenUsageWidget"
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _message_box(text: str, title: str = "AI 用量统计") -> None:
+    if sys.platform == "win32":
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
+
+
+def _http_json(url: str, method: str = "GET", payload: dict | None = None) -> dict | None:
+    try:
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            url, data=data, method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read().decode())
+    except Exception:
+        logger.debug("widget http failed: %s %s", method, url, exc_info=True)
+        return None
+
+
+class _WidgetApi:
+    """pywebview js_api — called from the widget frontend."""
+
+    def __init__(self, base_url: str):
+        self._window = None
+        self._base_url = base_url
+
+    def set_on_top(self, on_top: bool) -> None:
+        if self._window is not None:
+            self._window.on_top = bool(on_top)
+        threading.Thread(
+            target=_http_json,
+            args=(f"{self._base_url}/api/widget/settings", "PUT", {"on_top": bool(on_top)}),
+            daemon=True,
+        ).start()
+
+    def close_widget(self) -> None:
+        if self._window is not None:
+            self._window.destroy()
+
+
+class _BoundsSaver:
+    """Debounced moved/resized → PUT bounds (1s)."""
+
+    def __init__(self, window, base_url: str):
+        self._window = window
+        self._base_url = base_url
+        self._timer: threading.Timer | None = None
+        self._lock = threading.Lock()
+
+    def schedule(self, *args) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(1.0, self._save)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _save(self) -> None:
+        w = self._window
+        bounds = {"x": w.x, "y": w.y, "width": w.width, "height": w.height}
+        _http_json(f"{self._base_url}/api/widget/settings", "PUT", {"bounds": bounds})
+
+
+def _default_xy(width: int, height: int) -> tuple[int, int]:
+    """Bottom-right of the primary work area, 16px margin."""
+    from ctypes import wintypes
+
+    rect = wintypes.RECT()
+    ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)  # SPI_GETWORKAREA
+    return max(rect.left, rect.right - width - 16), max(rect.top, rect.bottom - height - 16)
+
+
+def _clamp_bounds(b: dict) -> tuple[int, int, int, int]:
+    """Clamp restored bounds into the current virtual screen (multi-monitor safe)."""
+    user32 = ctypes.windll.user32
+    vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+    vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+    width = min(max(int(b["width"]), 280), 480)
+    height = min(max(int(b["height"]), 240), 900)
+    x = min(max(int(b["x"]), vx), max(vx, vx + vw - width))
+    y = min(max(int(b["y"]), vy), max(vy, vy + vh - height))
+    return x, y, width, height
+
+
+def run_widget() -> int:
+    if sys.platform != "win32":
+        logger.error("desktop widget is Windows-only")
+        return 1
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    kernel32.CloseHandle.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.CreateMutexW(None, False, WIDGET_MUTEX_NAME)
+    if not handle or ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+        if handle:
+            kernel32.CloseHandle(handle)
+        return 0  # 已有小组件实例，静默退出
+
+    try:
+        from backend.tray_app import read_instance_state, wait_ready
+
+        state = read_instance_state()
+        if not state:
+            _message_box("未找到运行中的主服务，请先启动 AI 用量统计。")
+            return 1
+        base_url = str(state["base_url"]).rstrip("/")
+        if not wait_ready(base_url, timeout=10):
+            _message_box("主服务未就绪，小组件启动失败。")
+            return 1
+
+        resp = _http_json(f"{base_url}/api/widget/settings") or {}
+        on_top = bool(resp.get("on_top", True))
+        bounds = resp.get("bounds")
+        if isinstance(bounds, dict) and all(k in bounds for k in ("x", "y", "width", "height")):
+            x, y, width, height = _clamp_bounds(bounds)
+        else:
+            width, height = 320, 480
+            x, y = _default_xy(width, height)
+
+        import webview
+
+        api = _WidgetApi(base_url)
+        window = webview.create_window(
+            "Token 小组件",
+            f"{base_url}/widget.html",
+            x=x, y=y, width=width, height=height,
+            min_size=(280, 240),
+            resizable=True, frameless=True, on_top=on_top, easy_drag=True,
+            js_api=api,
+        )
+        api._window = window
+        saver = _BoundsSaver(window, base_url)
+        window.events.moved += saver.schedule
+        window.events.resized += saver.schedule
+        webview.start()
+        return 0
+    except Exception as e:
+        logger.exception("widget process failed")
+        _message_box(
+            f"小组件启动/运行失败：{e}\n\n"
+            "请确认已安装 Microsoft Edge WebView2 运行时（Win11 自带；"
+            "Win10 可随 Edge 安装或从微软官网下载 Evergreen 运行时）。"
+        )
+        return 1
+    finally:
+        kernel32.CloseHandle(handle)
