@@ -102,7 +102,7 @@ PROCESS_PATTERNS: dict[str, tuple[str, ...]] = {
     "qoder": ("qoder",),
     "hermes-win": ("hermes",),
     "mimo-code": ("mimo",),
-    "open-code": ("opencode",),
+    "opencode": ("opencode",),
     "openclaude": ("openclaude",),
     "hanako": ("hanako",),
 }
@@ -160,6 +160,8 @@ def _hermes_exact_sync(agent: str) -> bool:
 
     try:
         state = _read_state_file().get(agent, {})
+        if not isinstance(state, dict):
+            return False
         return bool(state.get("open_session_ids"))
     except (OSError, ValueError) as e:
         # ValueError 覆盖非法 UTF-8（UnicodeDecodeError）；降级 False，

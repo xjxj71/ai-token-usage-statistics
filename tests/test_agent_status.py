@@ -412,3 +412,13 @@ def test_hermes_exact_unreadable_state_degrades(monkeypatch):
 
         monkeypatch.setattr(base, "_read_state_file", broken)
         assert agent_status._hermes_exact_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_process_patterns_keys_match_registry():
+    from backend.collectors.registry import COLLECTORS
+    from backend.monitor.agent_status import PROCESS_PATTERNS, WSL_AGENTS
+
+    registry_ids = {c.name for c in COLLECTORS}
+    assert set(PROCESS_PATTERNS) <= registry_ids  # 键必须是注册 id
+    assert set(PROCESS_PATTERNS) == registry_ids - WSL_AGENTS  # 非 WSL agent 全覆盖
