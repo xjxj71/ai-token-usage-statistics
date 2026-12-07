@@ -102,3 +102,28 @@ def test_returned_lists_not_aliasing_defaults(settings_file):
         assert s2["widget"]["agents"] == []
         assert "x" not in s2["widget"]["cards"]
         assert "y" not in s2["widget"]["agents"]
+
+
+@pytest.mark.unit
+async def test_agents_happy_path_read_and_put(settings_file):
+    settings_file.write_text(
+        json.dumps({"widget": {"agents": ["claude-code", "bogus", {}]}}),
+        encoding="utf-8",
+    )
+    # 读路径：合法 id 保留，非法（未注册 / 不可哈希）过滤
+    assert maintenance.get_app_settings()["widget"]["agents"] == ["claude-code"]
+    # PUT 路径：合法列表严格校验通过并持久化
+    await maintenance.update_app_settings({"widget": {"agents": ["claude-code", "zcode"]}})
+    assert maintenance.get_app_settings()["widget"]["agents"] == ["claude-code", "zcode"]
+
+
+@pytest.mark.unit
+async def test_unknown_widget_key_rejected(settings_file):
+    with pytest.raises(ValueError):
+        await maintenance.update_app_settings({"widget": {"foo": 1}})
+
+
+@pytest.mark.unit
+async def test_widget_non_dict_rejected(settings_file):
+    with pytest.raises(ValueError):
+        await maintenance.update_app_settings({"widget": "bad"})

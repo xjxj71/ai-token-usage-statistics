@@ -1,4 +1,4 @@
-"""Data retention and backup maintenance.
+"""Data retention, backup maintenance, and runtime app settings.
 
 Retention aggregates raw ``token_usage`` rows older than the cutoff into
 ``usage_daily`` (one row per Shanghai day × agent × model × project) and then
@@ -9,6 +9,12 @@ while the raw-detail tables stay bounded.
 Backups use SQLite's online backup API into ``data/backups/``, keeping the
 newest N files.  A background task runs retention + auto-backup at most once
 every 24 hours.
+
+Runtime app settings (``data/app_settings.json``, defaults ← file ← env)
+also live here: retention/backup knobs plus ``theme`` (theme id shared with
+the desktop widget) and ``widget`` (cards / agents / on_top / window bounds).
+Reads tolerate corrupt values (fall back to defaults); PUT updates are
+strictly validated.
 """
 
 from __future__ import annotations
@@ -41,6 +47,8 @@ WIDGET_CARD_IDS = (
     "request_count", "quota_summary", "agent_top",
 )
 THEME_IDS = ("classic", "obsidian", "daylight", "amber", "neon")
+
+_BOUNDS_KEYS = ("x", "y", "width", "height")
 
 _DEFAULT_APP_SETTINGS: dict = {
     "retention_days": 0,  # 0 = keep raw records forever
@@ -81,6 +89,14 @@ def _read_app_settings_file() -> dict:
     return {k: data[k] for k in _DEFAULT_APP_SETTINGS if k in data}
 
 
+def _is_bounds_dict(b) -> bool:
+    """True iff b is {x, y, width, height} with plain ints (bool is an int subclass)."""
+    return isinstance(b, dict) and all(
+        isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
+        for k in _BOUNDS_KEYS
+    )
+
+
 def _sanitize_widget(raw) -> dict:
     """Tolerant cleanup for values read from disk (corrupt → defaults)."""
     from backend.collectors.registry import COLLECTORS
@@ -101,11 +117,8 @@ def _sanitize_widget(raw) -> dict:
     if isinstance(raw.get("on_top"), bool):
         w["on_top"] = raw["on_top"]
     b = raw.get("bounds")
-    if isinstance(b, dict) and all(
-        isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
-        for k in ("x", "y", "width", "height")
-    ):
-        w["bounds"] = {k: b[k] for k in ("x", "y", "width", "height")}
+    if _is_bounds_dict(b):
+        w["bounds"] = {k: b[k] for k in _BOUNDS_KEYS}
     return w
 
 
@@ -137,12 +150,9 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
     if "bounds" in incoming:
         b = incoming["bounds"]
         if b is not None:
-            if not isinstance(b, dict) or not all(
-                isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
-                for k in ("x", "y", "width", "height")
-            ):
+            if not _is_bounds_dict(b):
                 raise ValueError("bounds must be null or {x,y,width,height} integers")
-            b = {k: b[k] for k in ("x", "y", "width", "height")}
+            b = {k: b[k] for k in _BOUNDS_KEYS}
         out["bounds"] = b
     return out
 
