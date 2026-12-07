@@ -2500,6 +2500,8 @@ export default app;
 </style>
 ```
 
+> **勘误（任务 10 质量审查）**：原稿 saveSettings 即发 PUT 缺失规格 §2.4 要求的防抖 500ms 与乱序防护——已改为 latest-wins 合并队列（500ms 防抖 + 在途保留 pending + 成功用生效值校正 + 失败重拉）；另修 quota 超额钳制（1-ratio 可为负）、缓存卡 null 态（后端未起不显示假 0.0%）、on_top 双重 PUT 消除（pywebview api 已持久化）、长驻窗口 knownAgents 随 loadAll 刷新、状态区 flex 滚动、EOF 换行。
+
 - [ ] **步骤 7：类型检查 + 构建**
 
 ```bash

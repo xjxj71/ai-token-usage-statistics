@@ -126,7 +126,7 @@ menu = Menu(
 | `today_cost` | 今日费用 CNY | 同上 `totals.cost_usd` × 汇率（`/api/config`，与主面板一致） |
 | `cache_ratio` | 缓存命中率 | 复用主面板命中率计算口径（summary totals 推导） |
 | `request_count` | 今日请求次数 | `totals.call_count` |
-| `quota_summary` | 各已配置套餐：名称 + 剩余百分比进度条 + 重置标签；error 快照显示「获取失败」，未配置不显示 | `/api/quota`（缓存快照，随 SSE 防抖刷新） |
+| `quota_summary` | 各已配置套餐：名称 + 剩余百分比进度条（钳制 0-100，超额显示 0%）；error 快照显示「获取失败」，未配置不显示。（勘误：原稿的「重置标签」v1 省略，留 v1.1） | `/api/quota`（缓存快照，随 SSE 防抖刷新） |
 | `agent_top` | 今日各 agent Token 横向条（前 5） | summary `breakdown` 按 agent 聚合 |
 
 ### 2.4 Agent 状态区与设置弹层
