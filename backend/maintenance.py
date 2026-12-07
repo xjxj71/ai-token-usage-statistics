@@ -36,10 +36,23 @@ _BACKUP_NAME_RE = re.compile(r"^token_statistic_\d{8}_\d{6}\.db$")
 # Shanghai-day expression shared with fetch_trend (UTC → +8 → date part)
 _DAY_EXPR = "substr(datetime(replace(substr(timestamp,1,19),'T',' '),'+8 hours'),1,10)"
 
+WIDGET_CARD_IDS = (
+    "today_tokens", "today_cost", "cache_ratio",
+    "request_count", "quota_summary", "agent_top",
+)
+THEME_IDS = ("classic", "obsidian", "daylight", "amber", "neon")
+
 _DEFAULT_APP_SETTINGS: dict = {
     "retention_days": 0,  # 0 = keep raw records forever
     "backup_keep": 10,
     "auto_backup": True,
+    "theme": "amber",
+    "widget": {
+        "cards": ["today_tokens", "today_cost", "cache_ratio", "request_count"],
+        "agents": [],        # 空 = 默认「库里有数据的全部 agent」，由前端解析
+        "on_top": True,
+        "bounds": None,      # {x, y, width, height} 整数，或 None
+    },
 }
 
 _ENV_OVERRIDES = {
@@ -68,6 +81,65 @@ def _read_app_settings_file() -> dict:
     return {k: data[k] for k in _DEFAULT_APP_SETTINGS if k in data}
 
 
+def _sanitize_widget(raw) -> dict:
+    """Tolerant cleanup for values read from disk (corrupt → defaults)."""
+    from backend.collectors.registry import COLLECTORS
+
+    valid_agents = {c.name for c in COLLECTORS}
+    w = dict(_DEFAULT_APP_SETTINGS["widget"])
+    if not isinstance(raw, dict):
+        return w
+    if isinstance(raw.get("cards"), list):
+        w["cards"] = [c for c in raw["cards"] if c in WIDGET_CARD_IDS]
+    if isinstance(raw.get("agents"), list):
+        w["agents"] = [a for a in raw["agents"] if a in valid_agents]
+    if isinstance(raw.get("on_top"), bool):
+        w["on_top"] = raw["on_top"]
+    b = raw.get("bounds")
+    if isinstance(b, dict) and all(
+        isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
+        for k in ("x", "y", "width", "height")
+    ):
+        w["bounds"] = {k: b[k] for k in ("x", "y", "width", "height")}
+    return w
+
+
+def _validate_widget_update(incoming: dict, current: dict) -> dict:
+    """Strict partial-merge validation for PUT (invalid → ValueError)."""
+    from backend.collectors.registry import COLLECTORS
+
+    valid_agents = {c.name for c in COLLECTORS}
+    unknown = set(incoming) - {"cards", "agents", "on_top", "bounds"}
+    if unknown:
+        raise ValueError(f"unknown widget keys: {sorted(unknown)}")
+    out = dict(current)
+    if "cards" in incoming:
+        cards = incoming["cards"]
+        if not isinstance(cards, list) or any(c not in WIDGET_CARD_IDS for c in cards):
+            raise ValueError(f"cards must be a list of {WIDGET_CARD_IDS}")
+        out["cards"] = list(cards)
+    if "agents" in incoming:
+        agents = incoming["agents"]
+        if not isinstance(agents, list) or any(a not in valid_agents for a in agents):
+            raise ValueError("agents must be a list of registered agent ids")
+        out["agents"] = list(agents)
+    if "on_top" in incoming:
+        if not isinstance(incoming["on_top"], bool):
+            raise ValueError("on_top must be a boolean")
+        out["on_top"] = incoming["on_top"]
+    if "bounds" in incoming:
+        b = incoming["bounds"]
+        if b is not None:
+            if not isinstance(b, dict) or not all(
+                isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
+                for k in ("x", "y", "width", "height")
+            ):
+                raise ValueError("bounds must be null or {x,y,width,height} integers")
+            b = {k: b[k] for k in ("x", "y", "width", "height")}
+        out["bounds"] = b
+    return out
+
+
 def get_app_settings() -> dict:
     """Effective settings: defaults ← persisted file ← environment variables."""
     merged = dict(_DEFAULT_APP_SETTINGS)
@@ -84,6 +156,9 @@ def get_app_settings() -> dict:
                 merged[key] = int(raw)
             except ValueError:
                 logger.warning("Ignoring invalid %s=%r", env_name, raw)
+    if merged.get("theme") not in THEME_IDS:
+        merged["theme"] = _DEFAULT_APP_SETTINGS["theme"]
+    merged["widget"] = _sanitize_widget(merged.get("widget"))
     return merged
 
 
@@ -99,6 +174,17 @@ async def update_app_settings(updates: dict) -> dict:
             current[key] = value
     if "auto_backup" in updates and updates["auto_backup"] is not None:
         current["auto_backup"] = bool(updates["auto_backup"])
+
+    if "theme" in updates and updates["theme"] is not None:
+        if updates["theme"] not in THEME_IDS:
+            raise ValueError(f"theme must be one of {THEME_IDS}")
+        current["theme"] = updates["theme"]
+    if "widget" in updates and updates["widget"] is not None:
+        if not isinstance(updates["widget"], dict):
+            raise ValueError("widget must be an object")
+        current["widget"] = _validate_widget_update(
+            updates["widget"], _sanitize_widget(current.get("widget"))
+        )
 
     path = _app_settings_path()
     try:
