@@ -67,3 +67,38 @@ def test_corrupt_file_falls_back_to_defaults(settings_file):
     assert s["theme"] == "amber"
     assert s["widget"]["cards"] == maintenance._DEFAULT_APP_SETTINGS["widget"]["cards"]
     assert s["widget"]["on_top"] is True
+
+
+@pytest.mark.unit
+def test_unhashable_agents_tolerated_on_read(settings_file):
+    settings_file.write_text(
+        json.dumps({"widget": {"agents": [{}]}}), encoding="utf-8"
+    )
+    s = maintenance.get_app_settings()
+    assert s["widget"]["agents"] == []
+
+
+@pytest.mark.unit
+async def test_unhashable_agents_rejected_on_put(settings_file):
+    with pytest.raises(ValueError):
+        await maintenance.update_app_settings({"widget": {"agents": [[]]}})
+
+
+@pytest.mark.unit
+def test_returned_lists_not_aliasing_defaults(settings_file):
+    # 无文件时 raw 即默认 dict 本身（重建分支）；widget 非 dict 时走早退分支，
+    # 后者才是别名污染源，两种路径都覆盖。断言用字面量而非引用默认值，
+    # 避免默认值被污染后等式比较恒真。
+    for payload in (None, {"widget": None}):
+        if payload is not None:
+            settings_file.write_text(json.dumps(payload), encoding="utf-8")
+        s = maintenance.get_app_settings()
+        s["widget"]["cards"].append("x")
+        s["widget"]["agents"].append("y")
+        s2 = maintenance.get_app_settings()
+        assert s2["widget"]["cards"] == [
+            "today_tokens", "today_cost", "cache_ratio", "request_count"
+        ]
+        assert s2["widget"]["agents"] == []
+        assert "x" not in s2["widget"]["cards"]
+        assert "y" not in s2["widget"]["agents"]

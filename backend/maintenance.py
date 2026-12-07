@@ -87,12 +87,17 @@ def _sanitize_widget(raw) -> dict:
 
     valid_agents = {c.name for c in COLLECTORS}
     w = dict(_DEFAULT_APP_SETTINGS["widget"])
+    # 无条件重建列表：浅拷贝的 cards/agents 与模块级默认值是同一对象，
+    # 早退分支若直接返回会让调用方原地修改永久污染默认值。
+    w["cards"] = list(w["cards"])
+    w["agents"] = list(w["agents"])
     if not isinstance(raw, dict):
         return w
     if isinstance(raw.get("cards"), list):
         w["cards"] = [c for c in raw["cards"] if c in WIDGET_CARD_IDS]
     if isinstance(raw.get("agents"), list):
-        w["agents"] = [a for a in raw["agents"] if a in valid_agents]
+        # isinstance 守卫在前：set 成员判断对不可哈希项（dict/list）抛 TypeError
+        w["agents"] = [a for a in raw["agents"] if isinstance(a, str) and a in valid_agents]
     if isinstance(raw.get("on_top"), bool):
         w["on_top"] = raw["on_top"]
     b = raw.get("bounds")
@@ -120,7 +125,9 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
         out["cards"] = list(cards)
     if "agents" in incoming:
         agents = incoming["agents"]
-        if not isinstance(agents, list) or any(a not in valid_agents for a in agents):
+        if not isinstance(agents, list) or any(
+            not isinstance(a, str) or a not in valid_agents for a in agents
+        ):
             raise ValueError("agents must be a list of registered agent ids")
         out["agents"] = list(agents)
     if "on_top" in incoming:
