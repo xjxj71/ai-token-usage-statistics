@@ -742,7 +742,10 @@ def derive_state(
     process_alive: bool,
     wsl_ok: bool,
 ) -> tuple[str, str]:
-    """Return (state, source). Pure; thresholds come from settings."""
+    """Return (state, source). No I/O or side effects; thresholds read from settings.
+
+    wsl_ok 短路仅用于 WSL 内 agent；Windows 原生 agent 调用方必须恒传 True。
+    """
     if not wsl_ok:
         return "idle", "none"
     if exact_running:
@@ -765,12 +768,21 @@ def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_ts(ts: str) -> float | None:
-    try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except (ValueError, TypeError):
+def _parse_ts(ts: str | None) -> float | None:
+    """Parse ISO8601 to epoch seconds; naive strings are read as UTC
+    (repo convention, see collectors/jsonl_utils.py)."""
+    if ts is None:
         return None
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
 ```
+
+> **勘误（任务 4 质量审查）**：原稿 `ts.replace("Z", "+00:00")` 触发 ruff FURB162（py3.11+ fromisoformat 原生支持 Z，CI 阻断），且 naive 串按本地时区解释违背仓库「naive 即 UTC」约定。以上为修正版，已在 commit 62b6cd7 的后续修复中落地；另需补边界测试（age 恰 90/600/1800、进程不越窗、naive=UTC、None/坏串）。
 
 `backend/config.py` 在 `poll_interval_seconds: int = 5` 之后加：
 
