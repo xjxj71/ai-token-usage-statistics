@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -195,3 +196,85 @@ async def _db_last_activity() -> dict[str, float]:
         if parsed is not None:
             out[agent] = parsed
     return out
+
+
+# ── Snapshot + monitor loop ─────────────────────────────────
+
+
+async def compute_status() -> list[AgentStatus]:
+    from backend.collectors.registry import COLLECTORS
+
+    now = time.time()
+    db_activity = await _db_last_activity()
+    wsl_ok = await asyncio.to_thread(settings.is_wsl_running)
+    zcode_running = await _zcode_exact()
+    processes = await asyncio.to_thread(_scan_processes_sync)
+
+    hints: dict[str, float] = {}
+    for c in COLLECTORS:
+        hint = await asyncio.to_thread(c.last_activity_hint)
+        if hint is not None:
+            hints[c.name] = hint
+
+    out: list[AgentStatus] = []
+    for c in COLLECTORS:
+        name = c.name
+        last = db_activity.get(name)
+        hint = hints.get(name)
+        if hint is not None and (last is None or hint > last):
+            last = hint
+        if name == "zcode":
+            exact = zcode_running
+        elif name in ("hermes", "hermes-win"):
+            exact = await asyncio.to_thread(_hermes_exact_sync, name)
+        else:
+            exact = False
+        is_wsl_agent = name in WSL_AGENTS
+        state, source = derive_state(
+            now,
+            last,
+            exact_running=exact,
+            process_alive=(not is_wsl_agent) and name in processes,
+            wsl_ok=(wsl_ok if is_wsl_agent else True),
+        )
+        out.append(AgentStatus(name, state, _iso(last), source))
+    return out
+
+
+_task: asyncio.Task | None = None
+_last_states: dict[str, dict] = {}
+
+
+async def _status_loop() -> None:
+    global _last_states
+    while True:
+        try:
+            statuses = await compute_status()
+            payload = {s.agent: s.to_dict() for s in statuses}
+            if payload != _last_states:
+                _last_states = payload
+                from backend.api.stream import notify_event
+
+                notify_event({
+                    "type": "agent_status",
+                    "agents": [s.to_dict() for s in statuses],
+                })
+        except Exception:
+            logger.exception("agent status cycle error")
+        await asyncio.sleep(settings.status_poll_seconds)
+
+
+def start_status_monitor() -> bool:
+    global _task
+    if _task is not None:
+        return False
+    _task = asyncio.get_running_loop().create_task(_status_loop())
+    return True
+
+
+def stop_status_monitor() -> None:
+    global _task
+    if _task is None:
+        return
+    _task.cancel()
+    _task = None

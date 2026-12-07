@@ -266,3 +266,74 @@ async def test_db_last_activity_smoke(tmp_path, monkeypatch):
         }
     finally:
         await db_module.close_db()
+
+
+# ── compute_status / API / loop ─────────────────────────────
+
+
+@pytest.fixture
+def quiet_signals(monkeypatch):
+    """Hermetic signals: no real process scan / WSL / ZCode db touches."""
+    from backend.collectors.claude_code import ClaudeCodeCollector
+    from backend.monitor import agent_status
+
+    async def _no_zcode():
+        return False
+
+    monkeypatch.setattr(agent_status, "_zcode_exact", _no_zcode)
+    monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
+    monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: set())
+    monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: True)
+    monkeypatch.setattr(ClaudeCodeCollector, "last_activity_hint", lambda self: None)
+
+
+@pytest.mark.integration
+async def test_agent_status_api(client, quiet_signals):
+    from datetime import UTC, datetime
+
+    from backend.db import database as db_module
+    from backend.db.models import TokenRecord, insert_records
+
+    db = await db_module.get_db()
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    await insert_records(db, [TokenRecord(
+        timestamp=recent, agent="zcode", model="m", session_id="s",
+        project="p", input_tokens=10, output_tokens=5,
+    )])
+
+    r = await client.get("/api/agent-status")
+    assert r.status_code == 200
+    agents = {a["agent"]: a for a in r.json()["agents"]}
+    assert len(agents) == 11
+    assert agents["zcode"]["state"] == "running"
+    assert agents["codex"]["state"] == "idle"
+    assert agents["zcode"]["last_activity"] is not None
+
+
+@pytest.mark.unit
+async def test_status_loop_pushes_only_on_change(monkeypatch, quiet_signals):
+    import asyncio
+
+    from backend.api import stream
+    from backend.monitor import agent_status
+
+    monkeypatch.setattr(agent_status, "_last_states", {})
+    monkeypatch.setattr(settings, "status_poll_seconds", 0)
+    statuses = [agent_status.AgentStatus("zcode", "running", None, "exact")]
+
+    async def fake_compute():
+        return statuses
+
+    monkeypatch.setattr(agent_status, "compute_status", fake_compute)
+    q: asyncio.Queue = asyncio.Queue()
+    stream._subscribers.add(q)
+    agent_status.start_status_monitor()
+    try:
+        evt = await asyncio.wait_for(q.get(), 2)
+        assert evt["type"] == "agent_status"
+        assert evt["agents"][0]["agent"] == "zcode"
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(q.get(), 0.2)  # 无变化不推
+    finally:
+        agent_status.stop_status_monitor()
+        stream._subscribers.discard(q)

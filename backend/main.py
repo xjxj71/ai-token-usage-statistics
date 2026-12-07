@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend import paths
 from backend.api import (
+    agent_status,
     cache_ratio,
     maintenance,
     models,
@@ -29,6 +30,7 @@ from backend.collectors.registry import start_polling, stop_polling
 from backend.config import settings
 from backend.db.database import close_db, init_db
 from backend.maintenance import start_maintenance, stop_maintenance
+from backend.monitor.agent_status import start_status_monitor, stop_status_monitor
 
 
 class FrontendStaticFiles(StaticFiles):
@@ -54,6 +56,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     await init_db()
     start_polling()
+    start_status_monitor()
     start_maintenance()
     # 模型消耗倍率后台同步：启动即拉取官方文档，之后按周期刷新；
     # 失败时沿用缓存/内置快照，不会阻塞启动。
@@ -77,6 +80,7 @@ async def lifespan(app: FastAPI):
     stop_pricing_loop()
     stop_refresh_loop()
     stop_maintenance()
+    stop_status_monitor()
     stop_polling()
     await close_db()
 
@@ -137,6 +141,7 @@ def create_app() -> FastAPI:
     app.include_router(report.router, prefix="/api")
     app.include_router(maintenance.router, prefix="/api")
     app.include_router(widget.router, prefix="/api")
+    app.include_router(agent_status.router, prefix="/api")
 
     frontend_dist = paths.frontend_dist()
     if frontend_dist.exists():
