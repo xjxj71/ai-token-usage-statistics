@@ -70,7 +70,7 @@ if "--widget" in sys.argv[1:]:
 5. `webview.create_window("Token 小组件", base_url + "/widget.html", width=320, height=480, min_size=(280, 240), frameless=True, on_top=<settings.on_top>, resizable=True, easy_drag=True, x/y=<恢复的 bounds 或默认>)`；
 6. 默认位置：主屏工作区右下角，距边缘 16px；有保存的 bounds 则恢复，并夹取到当前虚拟屏幕范围内（防多显示器/分辨率变化后窗口丢失）；
 7. 窗口事件：`moved`/`resized` → 1s 防抖 `PUT /api/widget/settings {bounds}`；`closed` → 释放互斥体、进程退出；
-8. 暴露 `pywebview.api`（js_api）：`set_on_top(bool)`（写 `window.on_top` + 持久化）、`close_widget()`（`window.destroy()`）、`get_bounds()`；
+8. 暴露 `pywebview.api`（js_api）：`set_on_top(bool)`（写 `window.on_top` + 持久化）、`close_widget()`（`window.destroy()`）；（勘误：原稿的 `get_bounds()` 前端无消费方，实现时裁掉）；另订阅 `closing` 事件同步 flush 最终 bounds（防抖窗口内关闭不丢位置）；
 9. WebView2 运行时缺失（pywebview 抛异常）→ `ctypes.MessageBoxW` 友好提示「需要 Microsoft Edge WebView2 运行时」+ 日志，返回 1。不做 MSHTML 降级（渲染效果不可接受）。
 
 ### 1.2 托盘菜单（`show_tray()`，280-310 行）
