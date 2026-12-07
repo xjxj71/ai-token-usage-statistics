@@ -2546,9 +2546,10 @@ git commit -m "chore(release): bump installer version to 0.1.18 (桌面小组件
     "webview",
     "webview.platforms.edgechromium",
     "clr",
-    "Python.Runtime",
     "psutil",
 ```
+
+> **勘误（任务 11 规格审查）**：原稿的 `"Python.Runtime"` hiddenimport 是 no-op——它是 .NET 程序集非 Python 模块，PyInstaller 永远报 not found（构建日志唯一 ERROR，可能掩盖真实错误）。DLL 收编由 hook-clr.py + collect_dynamic_libs("pythonnet") 覆盖，已删除该行。
 
 - [ ] **步骤 2：spec binaries 收集 webview/pythonnet DLL**
 
