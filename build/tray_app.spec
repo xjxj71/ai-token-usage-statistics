@@ -38,6 +38,16 @@ hiddenimports = [
     "pystray._win32",
     "PIL.Image",
     "yaml",
+    "backend.widget_process",
+    "backend.widget_manager",
+    "backend.monitor.agent_status",
+    "backend.api.widget",
+    "backend.api.agent_status",
+    "webview",
+    "webview.platforms.edgechromium",
+    "clr",
+    "Python.Runtime",
+    "psutil",
 ]
 
 # Conda's _ssl.pyd must load the matching OpenSSL DLLs from
@@ -47,6 +57,8 @@ hiddenimports = [
 import os
 import sys
 from pathlib import Path as _P
+
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 
 def _conda_library_bin():
@@ -73,6 +85,13 @@ if sys.platform == "win32":
             if not _src.is_file():
                 raise SystemExit(f"missing OpenSSL DLL for conda _ssl.pyd: {_src}")
             _extra_binaries.append((str(_src), "."))
+
+# pywebview (EdgeChromium) 与 pythonnet 的原生 DLL；包不存在时静默跳过。
+for _pkg in ("webview", "pythonnet", "clr"):
+    try:
+        _extra_binaries += collect_dynamic_libs(_pkg)
+    except Exception:
+        pass
 
 a = Analysis(
     [str(ROOT / "backend" / "tray_app.py")],
