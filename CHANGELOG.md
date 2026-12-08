@@ -124,6 +124,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.2.2] - 2026-12-09
+
+### Fixed
+- **① 标题圆角遮挡真因**：裁切真因是内层 `.chart-card` 自己的 12px 圆角 + `overflow:hidden`（v0.2.1 只加外层 tile padding，治错了层）。共享覆盖补 `border-radius: 0`（外层 tile 14px 圆角负责外观，内层保留矩形裁切约束光斑），实时监控页两卡同修。实测四张 bento 图表卡 + 监控两卡静置与 hover（lift -4px / scale 1.015）标题 dy=0 无裁切
+- **④ zcode 任务结束仍显示运行中**：主因是进程兜底窗（CLI 进程常驻 + 活动 ≤600s → running，进程活着 ≠ 任务在跑）。新增 `running_signal_sync` 只读快照三信号（model_usage 请求在途 / assistant 消息未完结 / 工具 part 运行中），带新鲜度门控（session 窗复用 600s、model 窗 1800s，崩溃残留 fail-closed）；db 可用时 exact **双向权威**——任务结束立即 completed，消除 90s/600s 尾巴；db 不可用降级旧路径。查询走 part_session 索引 ≈28ms/轮
+- **审查 F1 快照拷贝失败止漏**：zcode 只读快照拷贝失败时 temp 残留不清理（WinError 33 锁定累积，实测积 32GB）；现失败即清理 temp
+- **审查 F2 WSL 强制 idle 清跳变表**：WSL 停止短路时 prev=running 不得设 ca=now（否则误显示 completed 2h）；forced_idle 无条件清 rs/ca 落 idle
+- **审查 F3 旧快照乱序拒绝落写**：跳变表条目记录 last-applied now，旧 REST 快照（now < prev.now）迟到时拒绝落写、原样返回 prev，防 completed_at 漂移
+
+### Changed
+- **② 状态卡 hover 动效对齐**：b-status 补 `use:tilt`（此前唯独该卡缺失），lift / 光斑 / 边框 / 阴影与兄弟卡全对齐（实测 hover 参数逐项一致）；小组件侧不加 tilt（拖拽窗口交互模型，"一致"指数据/行为一致）
+- **③ 状态卡每 agent 一行、运行中置顶**：chips 换竖排行复用共享 `AgentStatusRow`；共享排序 running→completed→idle，running 按 running_since 降序（后启动者更上）、completed 按 completed_at 降序；max-height 240 内滚，齿轮弹层 / 空态保留
+- **⑤ 运行中 / 已完成带时长**：文案 running「运行中 · 已运行 X」、completed「已完成 X」、idle「空闲」；阶梯 <60s 秒 / <60min 分钟 / 否则小时（floor、负值 clamp 0）；completed 判定改为运行→非运行跳变时刻起 2h（TTL 1800→7200），重启无历史用 last_activity 代理；浏览器与小组件共用同一行组件 + 1s tick（小组件 30s→1s），文案 / 排序 / 秒级递增两面天然一致
+- **审查 F4/F5 注释修正**：EQP 实际索引名 / 耗时伸缩 / last 代理稳态语义注释与实现对齐，无行为变化
+
 ## [0.2.1] - 2026-12-09
 
 ### Changed
