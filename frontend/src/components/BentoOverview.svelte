@@ -471,6 +471,14 @@
     background: transparent;
     border: 0;
     padding: 0;
+    /* 遮挡真因修复（v0.2.2 ①）：真因在内层圆角——四个图表组件自身
+       scoped 样式带 border-radius:12px，此前覆盖只重置 padding 未重置
+       圆角；app.css 又给 .chart-card 加 overflow:hidden，位于 (0,0) 的
+       标题左上笔画落入 12px 圆角裁切区被剪（v0.2.1 加外层 tile padding
+       治错了层）。内层圆角归零后裁切区变回完整矩形，标题不再被剪；
+       外观圆角由外层 tile 14px 负责，overflow:hidden 保留矩形裁切
+       以约束 hover 光斑（::before）不外溢 */
+    border-radius: 0;
     height: 100%;
     display: flex;
     flex-direction: column;
