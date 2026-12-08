@@ -132,8 +132,16 @@
           if (Array.isArray(event.agents)) statuses = event.agents;
         } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
+        } else if (event?.type === "settings_changed" && event.keys?.includes("widget")) {
+          // 跨面同步：浏览器概览改勾选 → 运行中的小组件实时跟进。
+          // 自身写入在途/待发送时该事件是回声，忽略以避免回环；
+          // 空闲时重拉服务端真值，opacity/on_top 保留本地值（同 reconcile 防护）
+          if (!settingsPutInFlight && !Object.keys(pendingPatch).length && settingsPutTimer === null) {
+            fetchWidgetSettings()
+              .then((s) => (settings = { ...s, opacity: settings.opacity, on_top: settings.on_top }))
+              .catch(() => {});
+          }
         }
-        // keys 仅含 widget 的事件忽略：那是自身写入触发的，避免回环
       },
     );
     const tick = setInterval(() => (now = Date.now()), 30_000);

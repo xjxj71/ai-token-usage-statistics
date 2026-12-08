@@ -8,6 +8,7 @@
   import AgentPie from "./AgentPie.svelte";
   import ModelBar from "./ModelBar.svelte";
   import ProjectBar from "./ProjectBar.svelte";
+  import AgentPickPopover from "./AgentPickPopover.svelte";
 
   interface Props {
     summary: SummaryResponse;
@@ -19,9 +20,25 @@
     usageItems: TokenRecord[];
     usdToCnyRate: number;
     agentStatuses: AgentStatusItem[];
+    monitoredAgents: string[];
+    allAgentIds: string[];
+    onToggleAgent: (id: string) => void;
   }
 
-  let { summary, cacheRatio, agentBreakdown, modelBreakdown, projectBreakdown, trendByAgent, usageItems, usdToCnyRate, agentStatuses }: Props = $props();
+  let { summary, cacheRatio, agentBreakdown, modelBreakdown, projectBreakdown, trendByAgent, usageItems, usdToCnyRate, agentStatuses, monitoredAgents, allAgentIds, onToggleAgent }: Props = $props();
+
+  // Agent 状态卡：按共享 widget 设置过滤（agents=[] 语义为全部，已在 App 解析）
+  const visibleStatuses = $derived(agentStatuses.filter((s) => monitoredAgents.includes(s.agent)));
+  let pickOpen = $state(false);
+  let statusEl: HTMLDivElement;
+  // 点击外部关闭弹层：contains 判定整个状态卡（齿轮与弹层都在卡内），
+  // 点齿轮/复选框不会误关；Escape 同样关闭
+  function onWindowClick(e: MouseEvent) {
+    if (pickOpen && statusEl && !statusEl.contains(e.target as Node)) pickOpen = false;
+  }
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") pickOpen = false;
+  }
 
   function delta(cur: number, prev: number | undefined | null): number | undefined {
     if (prev === undefined || prev === null || prev === 0) return undefined;
@@ -93,6 +110,8 @@
   }
 </script>
 
+<svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
+
 <div class="bento">
   <!-- 总 Token hero（核心指标） -->
   <div class="tile b-hero" use:tilt={{ max: 5 }}>
@@ -158,51 +177,65 @@
     {#if d("cache_tokens") !== undefined}<div class="delta mini" class:good={(d("cache_tokens") ?? 0) > 0} class:bad={(d("cache_tokens") ?? 0) <= 0}>{(d("cache_tokens") ?? 0) > 0 ? "↑" : "↓"} {Math.abs(d("cache_tokens") ?? 0).toFixed(1)}%</div>{/if}
   </div>
 
-  <!-- 趋势大图 -->
-  <div class="tile b-trend" use:tilt={{ max: 2.5 }}>
-    <TrendLine data={trendByAgent} title="Token 用量趋势 · 按 Agent" />
-  </div>
-
-  <!-- 请求次数 -->
-  <div class="tile b-4" use:tilt>
-    <div class="t-label">请求次数</div>
-    <div class="t-mid" use:countUp={{ value: summary.call_count, format: (n) => Math.round(n).toLocaleString() + " 次" }}></div>
-    {#if d("call_count") !== undefined}
-      {@const up = (d("call_count") ?? 0) > 0}
-      <div class="delta" class:good={up} class:bad={!up}>{up ? "↑" : "↓"} {Math.abs(d("call_count") ?? 0).toFixed(1)}% <span>较上期</span></div>
-    {/if}
-  </div>
-
-  <!-- 实时动态 -->
-  <div class="tile b-4 b-feed" use:tilt>
-    <div class="t-label">实时动态 <span>最新 {feedItems.length} 条</span></div>
-    <div class="feed-list">
-      {#each feedItems as r (r.id)}
-        {@const key = String(r.id)}
-        <div class="feed-item" class:fresh={freshKey === key}>
-          <span class="feed-dot" style="background:{agentColor(r.agent)}"></span>
-          <span class="feed-agent">{r.agent}</span>
-          <span class="feed-model">{r.model}</span>
-          <span class="feed-time">{fmtTime(r.timestamp)}</span>
-          <span class="feed-cost">¥{(r.cost_usd * usdToCnyRate).toFixed(2)}</span>
-        </div>
-      {/each}
+  <!-- 中部：左趋势大图 + 右列（请求次数 / 实时动态 / Agent 状态）。
+       grid stretch 使趋势卡高度 = 右列三卡高度 + 2×12px 间隔之和 -->
+  <div class="b-mid">
+    <div class="tile b-trend" use:tilt={{ max: 2.5 }}>
+      <TrendLine data={trendByAgent} title="Token 用量趋势 · 按 Agent" />
     </div>
-  </div>
 
-  <!-- Agent 状态（整行横条，不挤占现有卡片） -->
-  <div class="tile b-status">
-    <div class="t-label">Agent 状态 <span>实时</span></div>
-    <div class="status-chips">
-      {#each agentStatuses as s (s.agent)}
-        <span class="a-chip">
-          <span class="a-dot {s.state}"></span>
-          <span class="a-name" style="color:{agentColor(s.agent)}">{s.agent}</span>
-          <span class="a-state {s.state}">{s.state === "running" ? "运行中" : s.state === "completed" ? "已完成" : "空闲"}</span>
-        </span>
-      {:else}
-        <span class="a-empty">加载中…</span>
-      {/each}
+    <div class="b-right">
+      <!-- 请求次数 -->
+      <div class="tile" use:tilt>
+        <div class="t-label">请求次数</div>
+        <div class="t-mid" use:countUp={{ value: summary.call_count, format: (n) => Math.round(n).toLocaleString() + " 次" }}></div>
+        {#if d("call_count") !== undefined}
+          {@const up = (d("call_count") ?? 0) > 0}
+          <div class="delta" class:good={up} class:bad={!up}>{up ? "↑" : "↓"} {Math.abs(d("call_count") ?? 0).toFixed(1)}% <span>较上期</span></div>
+        {/if}
+      </div>
+
+      <!-- 实时动态 -->
+      <div class="tile b-feed" use:tilt>
+        <div class="t-label">实时动态 <span>最新 {feedItems.length} 条</span></div>
+        <div class="feed-list">
+          {#each feedItems as r (r.id)}
+            {@const key = String(r.id)}
+            <div class="feed-item" class:fresh={freshKey === key}>
+              <span class="feed-dot" style="background:{agentColor(r.agent)}"></span>
+              <span class="feed-agent">{r.agent}</span>
+              <span class="feed-model">{r.model}</span>
+              <span class="feed-time">{fmtTime(r.timestamp)}</span>
+              <span class="feed-cost">¥{(r.cost_usd * usdToCnyRate).toFixed(2)}</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Agent 状态：与实时动态同宽；少勾选贴合内容，超 max-height 时 chips 内滚。
+           齿轮弹层勾选写共享 widget settings（与小组件同一份 agents） -->
+      <div class="tile b-status" class:picking={pickOpen} bind:this={statusEl}>
+        <div class="t-label">Agent 状态
+          <span class="b-label-right">实时
+            <button class="b-gear" aria-label="选择展示的 Agent" title="选择展示的 Agent"
+              aria-expanded={pickOpen} onclick={() => (pickOpen = !pickOpen)}>⚙</button>
+          </span>
+        </div>
+        {#if pickOpen}
+          <AgentPickPopover agents={allAgentIds} selected={monitoredAgents} onToggle={onToggleAgent} />
+        {/if}
+        <div class="status-chips">
+          {#each visibleStatuses as s (s.agent)}
+            <span class="a-chip">
+              <span class="a-dot {s.state}"></span>
+              <span class="a-name" style="color:{agentColor(s.agent)}">{s.agent}</span>
+              <span class="a-state {s.state}">{s.state === "running" ? "运行中" : s.state === "completed" ? "已完成" : "空闲"}</span>
+            </span>
+          {:else}
+            {#if !agentStatuses.length}<span class="a-empty">加载中…</span>{:else}<span class="a-empty">暂无勾选的 agent</span>{/if}
+          {/each}
+        </div>
+      </div>
     </div>
   </div>
 
@@ -228,21 +261,23 @@
     transition: border-color .25s, box-shadow .25s;
     animation: tile-in .55s cubic-bezier(.2, .7, .3, 1) backwards;
   }
-  .tile:nth-child(1) { animation-delay: 0ms; }
-  .tile:nth-child(2) { animation-delay: 50ms; }
-  .tile:nth-child(3) { animation-delay: 100ms; }
-  .tile:nth-child(4) { animation-delay: 150ms; }
-  .tile:nth-child(5) { animation-delay: 200ms; }
-  .tile:nth-child(6) { animation-delay: 250ms; }
-  .tile:nth-child(7) { animation-delay: 300ms; }
-  .tile:nth-child(8) { animation-delay: 350ms; }
-  .tile:nth-child(9) { animation-delay: 400ms; }
-  .tile:nth-child(10) { animation-delay: 450ms; }
-  .tile:nth-child(11) { animation-delay: 500ms; }
-  .tile:nth-child(12) { animation-delay: 550ms; }
-  .tile:nth-child(13) { animation-delay: 600ms; }
-  /* b-status 插入为第 11 个 tile，三个 b-tall 顺延为 12-14，补齐 stagger */
-  .tile:nth-child(14) { animation-delay: 650ms; }
+  /* stagger 按新嵌套结构重排：bento 直接子 tile 1-7 不变；b-mid 是第 8 个
+     子元素（非 tile），三个 b-tall 顺延为 9-11；b-mid 内 tile 单独计数，
+     保持原视觉顺序 趋势→请求→动态→状态→三分布图 */
+  .bento > .tile:nth-child(1) { animation-delay: 0ms; }
+  .bento > .tile:nth-child(2) { animation-delay: 50ms; }
+  .bento > .tile:nth-child(3) { animation-delay: 100ms; }
+  .bento > .tile:nth-child(4) { animation-delay: 150ms; }
+  .bento > .tile:nth-child(5) { animation-delay: 200ms; }
+  .bento > .tile:nth-child(6) { animation-delay: 250ms; }
+  .bento > .tile:nth-child(7) { animation-delay: 300ms; }
+  .bento > .tile:nth-child(9) { animation-delay: 550ms; }
+  .bento > .tile:nth-child(10) { animation-delay: 600ms; }
+  .bento > .tile:nth-child(11) { animation-delay: 650ms; }
+  .b-mid > .b-trend { animation-delay: 350ms; }
+  .b-right > .tile:nth-child(1) { animation-delay: 400ms; }
+  .b-right > .tile:nth-child(2) { animation-delay: 450ms; }
+  .b-right > .tile:nth-child(3) { animation-delay: 500ms; }
   @keyframes tile-in { from { opacity: 0; transform: translateY(18px) scale(.97); } }
 
   /* hero 旋转光束边框 */
@@ -274,13 +309,60 @@
   .b-hero { grid-column: span 4; grid-row: span 2; display: flex; flex-direction: column; }
   .b-4 { grid-column: span 4; }
   .b-2 { grid-column: span 2; }
-  .b-trend { grid-column: span 8; grid-row: span 2; min-height: 340px; }
   .b-tall { grid-column: span 4; grid-row: span 2; min-height: 340px; }
   .b-ring { display: flex; align-items: center; gap: 14px; }
-  .b-status { grid-column: span 12; }
+
+  /* 中部块：左趋势 + 右列三卡。align-items:stretch 使趋势卡高度 = 右列
+     自然高（三卡 + 2×12 gap）；趋势最小高由 chart-body min-height:240 兜底 */
+  .b-mid {
+    /* 1 / -1 而非 span 12：≤1400 显式 grid 变 4 列时 span 12 会撑出
+       8 条 implicit auto 轨道，把分布卡挤成细条 */
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .b-trend { min-width: 0; }
+  .b-right { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+  /* 遮挡修复（v0.2.1 ③）：图表卡为双层 tilt（tile + chart-card），悬停时
+     内层 lift(-4px)+scale(1.015) 把标题推入 14px 圆角裁切区；padding 增至
+     22px 后位移态标题仍在安全区。动画参数分毫不减 */
+  .b-trend, .b-tall { padding: 22px; }
+
+  /* Agent 状态卡：少勾选贴合内容；超 max-height 时 chips 容器内滚，
+     标题行（含齿轮）保持固定。弹层打开时临时解除圆角裁切，
+     避免矮卡片把 200px 弹层剪掉 */
+  .b-status {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 240px;
+    display: flex;
+    flex-direction: column;
+  }
+  .b-status.picking { overflow: visible; }
+  .b-label-right { display: inline-flex; align-items: center; gap: 6px; }
+  .b-gear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    transition: color .2s, border-color .2s;
+  }
+  .b-gear:hover { color: var(--primary); border-color: rgba(var(--primary-rgb), .5); }
 
   /* Agent 状态条：静态色点，不做自主循环动画（WebView2 reduced-motion 教训） */
-  .status-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .status-chips { display: flex; flex-wrap: wrap; gap: 8px; overflow-y: auto; min-height: 0; }
   .a-chip {
     display: inline-flex;
     align-items: center;
@@ -366,22 +448,30 @@
     flex-direction: column;
   }
   .bento :global(.chart-title) { font-size: 12px; margin-bottom: 8px; }
-  .bento :global(.chart-body) { flex: 1; min-height: 240px; height: auto !important; }
+  /* contain:size 切断 echarts 内层 div 的 px 高度反馈回 grid 行内在尺寸：
+     否则右列变矮时趋势卡被上一次 resize 的旧高度顶住（只涨不缩），
+     高度等式失效。尺寸containment 后内在贡献=min-height 240 兜底，
+     实际高度仍由 flex stretch + ResizeObserver resize 驱动 */
+  .bento :global(.chart-body) { flex: 1; min-height: 240px; height: auto !important; contain: size layout; }
 
   @media (max-width: 1400px) {
     .bento { grid-template-columns: repeat(4, 1fr); }
     .b-hero { grid-column: span 4; grid-row: span 1; }
     .b-4 { grid-column: span 2; }
     .b-2 { grid-column: span 1; }
-    .b-trend { grid-column: span 4; grid-row: span 1; }
+    /* 趋势全宽；右列三卡横排 wrap，等分剩余宽度 */
+    .b-mid { grid-template-columns: 1fr; }
+    .b-right { flex-direction: row; flex-wrap: wrap; }
+    .b-right > .tile { flex: 1 1 200px; }
     .b-tall { grid-column: span 2; grid-row: span 1; }
-    .b-status { grid-column: span 4; }
   }
   @media (max-width: 760px) {
     .bento { grid-template-columns: 1fr 1fr; }
-    .b-hero, .b-4, .b-trend, .b-tall { grid-column: span 2; }
+    .b-hero, .b-4, .b-tall { grid-column: span 2; }
     .b-2 { grid-column: span 1; }
-    .b-status { grid-column: span 2; }
+    /* 回竖排；重置横排 flex 基准，避免 column 方向 basis 撑出固定高 */
+    .b-right { flex-direction: column; }
+    .b-right > .tile { flex: 0 1 auto; }
   }
   /* 光束为低幅度周边动效，应用户要求不做 reduced-motion 门禁 */
 </style>

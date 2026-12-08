@@ -3,7 +3,7 @@
   import { uiState, setView } from "./ui.svelte.ts";
   import { cursorGlow } from "./motion";
   import type { SummaryResponse, UsageResponse, FilterState, TimeRange, TrendResponse, CacheRatioResponse, SessionsResponse, TokenRecord } from "./types";
-  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchAgentStatus, type AgentStatusItem } from "./api/client";
+  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchAgentStatus, fetchWidgetSettings, updateWidgetSettings, type AgentStatusItem, type WidgetSettings } from "./api/client";
   import { syncThemeFromBackend } from "./theme.svelte.ts";
   import { buildParams } from "./api/params";
   import { csvEscape } from "./utils/csv";
@@ -69,6 +69,12 @@
     models: [],
     projects: [],
   });
+
+  // 与小组件共享的 widget 设置（概览状态卡勾选 agents 写同一份）
+  let widgetSettings = $state<WidgetSettings>({ cards: [], agents: [], on_top: true, bounds: null, opacity: 1 });
+  // agents=[] 语义为默认（有数据的全部 agent），与 Widget.svelte 一致
+  const monitoredAgents = $derived(widgetSettings.agents.length ? widgetSettings.agents : agents);
+  const allAgentIds = $derived(agentStatuses.length ? agentStatuses.map((s) => s.agent) : agents);
 
   function computeGranularity(): string {
     if (filter.range === "today") return "hour";
@@ -143,6 +149,17 @@
     currentPage = 1;
     sessionPage = 1;
     loadData(1);
+  }
+
+  function handleToggleAgent(id: string) {
+    const base = monitoredAgents;
+    const next = base.includes(id) ? base.filter((a) => a !== id) : [...base, id];
+    // 全部取消 → agents=[] → 回退默认（有数据的全部 agent），与小组件语义一致
+    widgetSettings = { ...widgetSettings, agents: next }; // 乐观更新
+    updateWidgetSettings({ agents: next }).catch(() => {
+      // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧
+      fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
+    });
   }
 
   function handlePageChange(page: number) {
@@ -260,6 +277,7 @@
     loadMeta();
     loadConfig();
     fetchAgentStatus().then((r) => (agentStatuses = r.agents)).catch(() => {});
+    fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
     // 启动即对齐后端主题：关闭「上次 PUT 静默失败后重启面板」的分歧窗口
     syncThemeFromBackend();
 
@@ -283,6 +301,9 @@
           agentStatuses = event.agents;
         } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
+        } else if (event?.type === "settings_changed" && event.keys?.includes("widget")) {
+          // 跨面同步：小组件侧改勾选 → 浏览器端重拉收敛（自身 PUT 回声重拉同值，无副作用）
+          fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
         }
       },
     );
@@ -367,6 +388,9 @@
               usageItems={usage?.items ?? []}
               {usdToCnyRate}
               {agentStatuses}
+              {monitoredAgents}
+              {allAgentIds}
+              onToggleAgent={handleToggleAgent}
             />
             <PlanQuotaCard />
             <ReportCard {filter} {usdToCnyRate} />
