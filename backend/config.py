@@ -59,7 +59,8 @@ class Settings(BaseSettings):
     # Desktop-widget agent status derivation (spec §3.3)
     status_active_window_seconds: int = 90
     status_process_window_seconds: int = 600
-    status_completed_ttl_seconds: int = 1800
+    # completed 展示窗：运行→非运行跳变时刻起 2h（v0.2.2 ⑤），超时回 idle
+    status_completed_ttl_seconds: int = 7200
     status_poll_seconds: int = 5
 
     host: str = "127.0.0.1"

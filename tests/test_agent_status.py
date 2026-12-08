@@ -139,19 +139,21 @@ def _make_zcode_db(path, *, sessions=(), messages=(), parts=(), model_rows=()):
     import sqlite3
 
     conn = sqlite3.connect(str(path))
-    conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER)")
+    conn.execute("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, time_updated INTEGER)")
     conn.execute(
-        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "CREATE TABLE IF NOT EXISTS message (id TEXT PRIMARY KEY, session_id TEXT, "
         "time_created INTEGER, data TEXT)"
     )
     conn.execute(
-        "CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, "
+        "CREATE TABLE IF NOT EXISTS part (id TEXT PRIMARY KEY, session_id TEXT, "
         "time_updated INTEGER, data TEXT)"
     )
     conn.execute(
-        "CREATE TABLE model_usage (id INTEGER, status TEXT, "
+        "CREATE TABLE IF NOT EXISTS model_usage (id INTEGER, status TEXT, "
         "started_at INTEGER, completed_at INTEGER)"
     )
+    for table in ("session", "message", "part", "model_usage"):
+        conn.execute(f"DELETE FROM {table}")
     conn.executemany("INSERT INTO session VALUES (?, ?)", sessions)
     conn.executemany(
         "INSERT INTO message VALUES (?, ?, ?, ?)",

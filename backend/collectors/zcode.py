@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -163,6 +164,72 @@ def _source_signature(db_path: Path) -> tuple | None:
         return (main.st_mtime_ns, main.st_size, wal_sig[0], wal_sig[1])
     except OSError:
         return None
+
+
+# 异常请求上限：status='running' 且 started_at 超过 30 分钟的 model_usage 行
+# 视为崩溃残留（正常模型请求远短于此），不再作为运行信号。
+_MODEL_RUNNING_MAX_AGE_MS = 1800 * 1000
+
+# b/c 路的新鲜 session 子查询：走 part_session / message 的 session_id 索引，
+# 实测 ~28ms/轮；朴素 JOIN 全表 json_extract 602ms 不可接受（5s 轮询）。
+_FRESH_SESSIONS_SQL = "SELECT id FROM session WHERE time_updated > ?"
+
+
+def running_signal_sync(db_path: str | Path) -> bool | None:
+    """只读快照三路运行信号：任一命中 True，全不命中 False，源不可用 None。
+
+    a. model_usage 请求在途（started_at 新鲜度门控，排除 stuck running 残留）；
+    b. 新鲜 session 内未完结 assistant 消息（step 在途/续跑）；
+    c. 新鲜 session 内 pending/running 工具 part（覆盖长工具间隙）。
+
+    b/c 的新鲜度窗 = settings.status_process_window_seconds（与 hermes 租约
+    同语义：崩溃残留 fail-closed）。按 a→b→c 短路；now_ms 单次取值保证三路
+    同一时刻基准。Blocking — call via ``asyncio.to_thread``。
+    """
+    src = Path(db_path)
+    if not src.exists():
+        return None
+    tmp = copy_sqlite_with_wal(src)
+    if tmp is None:
+        return None
+    now_ms = int(time.time() * 1000)
+    session_cutoff = now_ms - settings.status_process_window_seconds * 1000
+    try:
+        conn = sqlite3.connect(tmp)
+        try:
+            # a. 模型请求在途
+            if conn.execute(
+                "SELECT 1 FROM model_usage "
+                "WHERE status='running' AND completed_at IS NULL AND started_at > ? LIMIT 1",
+                (now_ms - _MODEL_RUNNING_MAX_AGE_MS,),
+            ).fetchone():
+                return True
+            # b. 未完结 assistant 消息
+            if conn.execute(
+                "SELECT 1 FROM message "
+                f"WHERE session_id IN ({_FRESH_SESSIONS_SQL}) "
+                "AND json_extract(data,'$.role')='assistant' "
+                "AND json_extract(data,'$.time.completed') IS NULL LIMIT 1",
+                (session_cutoff,),
+            ).fetchone():
+                return True
+            # c. 运行中工具 part
+            if conn.execute(
+                "SELECT 1 FROM part "
+                f"WHERE session_id IN ({_FRESH_SESSIONS_SQL}) "
+                "AND json_extract(data,'$.type')='tool' "
+                "AND json_extract(data,'$.state.status') IN ('pending','running') LIMIT 1",
+                (session_cutoff,),
+            ).fetchone():
+                return True
+            return False
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        logger.warning("ZCode: running signal query failed: %s", e)
+        return None
+    finally:
+        remove_sqlite_temp(tmp)
 
 
 class ZcodeCollector(BaseCollector):
