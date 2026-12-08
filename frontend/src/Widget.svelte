@@ -21,7 +21,7 @@
   let knownAgents = $state<string[]>([]);
   let settings = $state<WidgetSettings>({
     cards: ["today_tokens", "today_cost", "cache_ratio", "request_count"],
-    agents: [], on_top: true, bounds: null,
+    agents: [], on_top: true, bounds: null, opacity: 1.0,
   });
   let showSettings = $state(false);
   let connected = $state(false);
@@ -126,14 +126,18 @@
     settingsPutInFlight = true;
     updateWidgetSettings(patch)
       .then((effective) => {
-        // 无更新意图时用服务端生效值校正（含 native 侧写入的 bounds）
+        // 无更新意图时用服务端生效值校正（含 native 侧写入的 bounds）。
+        // opacity/on_top 保留本地乐观值：native PUT 在途时 effective 可能带
+        // 旧值，直接覆盖会回跳；两者只经各自 handler 变更，下次启动 fetch 对齐。
         if (!Object.keys(pendingPatch).length && settingsPutTimer === null) {
-          settings = effective;
+          settings = { ...effective, opacity: settings.opacity, on_top: settings.on_top };
         }
       })
       .catch(() => {
-        // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧
-        fetchWidgetSettings().then((s) => (settings = s)).catch(() => {});
+        // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧（opacity/on_top 同理保留本地值）
+        fetchWidgetSettings()
+          .then((s) => (settings = { ...s, opacity: settings.opacity, on_top: settings.on_top }))
+          .catch(() => {});
       })
       .finally(() => {
         settingsPutInFlight = false;
@@ -162,6 +166,13 @@
       saveSettings({ on_top: v });
     }
   }
+  function setOpacity(v: number) {
+    settings = { ...settings, opacity: v };
+    const api = (window as any).pywebview?.api;
+    // Python 侧即时应用 + 0.5s 防抖持久化 + closing flush；浏览器 dev 走 PUT 回退
+    if (api?.set_opacity) api.set_opacity(v);
+    else saveSettings({ opacity: v });
+  }
   function closeWidget() {
     (window as any).pywebview?.api?.close_widget();
   }
@@ -184,9 +195,11 @@
       agents={allAgentIds}
       selectedAgents={monitoredAgents}
       onTop={settings.on_top}
+      opacity={settings.opacity}
       onToggleCard={toggleCard}
       onToggleAgent={toggleAgent}
       onToggleOnTop={toggleOnTop}
+      onOpacity={setOpacity}
     />
   {/if}
 
@@ -288,7 +301,8 @@
     padding: 7px 10px;
   }
   .w-quota, .w-top { min-height: 0; overflow-y: auto; }
-  .w-status { flex: 1; min-height: 0; overflow-y: auto; }
+  /* 高度自适应：agent 少时贴合内容；>280px 内滚；空间不足时 flex-shrink 压缩内滚 */
+  .w-status { flex: 0 1 auto; min-height: 0; max-height: 280px; overflow-y: auto; }
   .q-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
   .q-name { color: var(--text-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .q-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(var(--border-rgb), 0.6); overflow: hidden; }
@@ -308,6 +322,7 @@
     font-size: 10px;
     color: var(--text-3);
     padding-top: 2px;
+    margin-top: auto; /* 状态区不再撑满时，底栏恒驻窗口底部 */
   }
   .w-conn.ok { color: var(--green); }
 </style>

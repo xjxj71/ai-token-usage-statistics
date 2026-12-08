@@ -3,7 +3,7 @@
   import { uiState, setView } from "./ui.svelte.ts";
   import { cursorGlow } from "./motion";
   import type { SummaryResponse, UsageResponse, FilterState, TimeRange, TrendResponse, CacheRatioResponse, SessionsResponse, TokenRecord } from "./types";
-  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout } from "./api/client";
+  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchAgentStatus, type AgentStatusItem } from "./api/client";
   import { syncThemeFromBackend } from "./theme.svelte.ts";
   import { buildParams } from "./api/params";
   import { csvEscape } from "./utils/csv";
@@ -56,6 +56,7 @@
   let sessionPage = $state(1);
   let sessionPageSize = $state(20);
   let sseConnected = $state(false);
+  let agentStatuses = $state<AgentStatusItem[]>([]);
   let loadSeq = 0;
   let usdToCnyRate = $state(7.25); // Default, will be updated from config
   let rateSource = $state("");
@@ -258,6 +259,7 @@
     loadData();
     loadMeta();
     loadConfig();
+    fetchAgentStatus().then((r) => (agentStatuses = r.agents)).catch(() => {});
     // 启动即对齐后端主题：关闭「上次 PUT 静默失败后重启面板」的分歧窗口
     syncThemeFromBackend();
 
@@ -275,7 +277,9 @@
         sseConnected = true;
       },
       (event: any) => {
-        if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
+        if (event?.type === "agent_status" && Array.isArray(event.agents)) {
+          agentStatuses = event.agents;
+        } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
         }
       },
@@ -360,6 +364,7 @@
               {trendByAgent}
               usageItems={usage?.items ?? []}
               {usdToCnyRate}
+              {agentStatuses}
             />
             <PlanQuotaCard />
             <ReportCard {filter} {usdToCnyRate} />

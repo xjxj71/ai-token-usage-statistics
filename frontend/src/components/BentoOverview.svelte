@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { SummaryResponse, SummaryTotals, BreakdownItem, TrendResponse, TokenRecord } from "../types";
+  import type { AgentStatusItem } from "../api/client";
   import { countUp, formatNumber, tilt } from "../motion";
   import { agentColor } from "../theme.svelte.ts";
   import TrendLine from "./TrendLine.svelte";
@@ -17,9 +18,10 @@
     trendByAgent: TrendResponse | null;
     usageItems: TokenRecord[];
     usdToCnyRate: number;
+    agentStatuses: AgentStatusItem[];
   }
 
-  let { summary, cacheRatio, agentBreakdown, modelBreakdown, projectBreakdown, trendByAgent, usageItems, usdToCnyRate }: Props = $props();
+  let { summary, cacheRatio, agentBreakdown, modelBreakdown, projectBreakdown, trendByAgent, usageItems, usdToCnyRate, agentStatuses }: Props = $props();
 
   function delta(cur: number, prev: number | undefined | null): number | undefined {
     if (prev === undefined || prev === null || prev === 0) return undefined;
@@ -188,6 +190,22 @@
     </div>
   </div>
 
+  <!-- Agent 状态（整行横条，不挤占现有卡片） -->
+  <div class="tile b-status">
+    <div class="t-label">Agent 状态 <span>实时</span></div>
+    <div class="status-chips">
+      {#each agentStatuses as s (s.agent)}
+        <span class="a-chip">
+          <span class="a-dot {s.state}"></span>
+          <span class="a-name" style="color:{agentColor(s.agent)}">{s.agent}</span>
+          <span class="a-state {s.state}">{s.state === "running" ? "运行中" : s.state === "completed" ? "已完成" : "空闲"}</span>
+        </span>
+      {:else}
+        <span class="a-empty">加载中…</span>
+      {/each}
+    </div>
+  </div>
+
   <!-- 分布三图 -->
   <div class="tile b-tall" use:tilt={{ max: 2.5 }}><AgentPie breakdown={agentBreakdown} /></div>
   <div class="tile b-tall" use:tilt={{ max: 2.5 }}><ModelBar breakdown={modelBreakdown} /></div>
@@ -223,6 +241,8 @@
   .tile:nth-child(11) { animation-delay: 500ms; }
   .tile:nth-child(12) { animation-delay: 550ms; }
   .tile:nth-child(13) { animation-delay: 600ms; }
+  /* b-status 插入为第 11 个 tile，三个 b-tall 顺延为 12-14，补齐 stagger */
+  .tile:nth-child(14) { animation-delay: 650ms; }
   @keyframes tile-in { from { opacity: 0; transform: translateY(18px) scale(.97); } }
 
   /* hero 旋转光束边框 */
@@ -257,6 +277,28 @@
   .b-trend { grid-column: span 8; grid-row: span 2; min-height: 340px; }
   .b-tall { grid-column: span 4; grid-row: span 2; min-height: 340px; }
   .b-ring { display: flex; align-items: center; gap: 14px; }
+  .b-status { grid-column: span 12; }
+
+  /* Agent 状态条：静态色点，不做自主循环动画（WebView2 reduced-motion 教训） */
+  .status-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .a-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: 8px;
+    background: rgba(var(--border-rgb), .25);
+  }
+  .a-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-3); }
+  .a-dot.running { background: var(--green); box-shadow: 0 0 6px rgba(var(--green-rgb, 16, 185, 129), .8); }
+  .a-dot.completed { background: var(--blue); }
+  .a-dot.idle { background: var(--text-3); opacity: .5; }
+  .a-name { font-weight: 600; }
+  .a-state { font-size: 11px; color: var(--text-2); }
+  .a-state.running { color: var(--green); }
+  .a-state.idle { color: var(--text-3); }
+  .a-empty { font-size: 12px; color: var(--text-3); }
 
   .t-label {
     font-size: 10px;
@@ -333,11 +375,13 @@
     .b-2 { grid-column: span 1; }
     .b-trend { grid-column: span 4; grid-row: span 1; }
     .b-tall { grid-column: span 2; grid-row: span 1; }
+    .b-status { grid-column: span 4; }
   }
   @media (max-width: 760px) {
     .bento { grid-template-columns: 1fr 1fr; }
     .b-hero, .b-4, .b-trend, .b-tall { grid-column: span 2; }
     .b-2 { grid-column: span 1; }
+    .b-status { grid-column: span 2; }
   }
   /* 光束为低幅度周边动效，应用户要求不做 reduced-motion 门禁 */
 </style>

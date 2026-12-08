@@ -341,6 +341,7 @@ export interface WidgetSettings {
   agents: string[];
   on_top: boolean;
   bounds: WidgetBounds | null;
+  opacity: number;
 }
 
 export async function fetchAgentStatus(): Promise<AgentStatusResponse> {

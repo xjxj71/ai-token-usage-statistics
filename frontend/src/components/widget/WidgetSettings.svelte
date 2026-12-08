@@ -5,18 +5,22 @@
     agents,
     selectedAgents,
     onTop,
+    opacity,
     onToggleCard,
     onToggleAgent,
     onToggleOnTop,
+    onOpacity,
   }: {
     cards: { id: string; label: string }[];
     selectedCards: string[];
     agents: string[];
     selectedAgents: string[];
     onTop: boolean;
+    opacity: number;
     onToggleCard: (id: string) => void;
     onToggleAgent: (id: string) => void;
     onToggleOnTop: () => void;
+    onOpacity: (v: number) => void;
   } = $props();
 </script>
 
@@ -41,6 +45,12 @@
   <label class="g-item">
     <input type="checkbox" checked={onTop} onchange={onToggleOnTop} />
     窗口置顶
+  </label>
+  <label class="g-item g-slider">
+    透明度
+    <input type="range" min="30" max="100" step="5" value={Math.round(opacity * 100)}
+      oninput={(e) => onOpacity(Number(e.currentTarget.value) / 100)} />
+    <span class="g-val">{Math.round(opacity * 100)}%</span>
   </label>
 </div>
 
@@ -72,4 +82,6 @@
     cursor: pointer;
   }
   .g-item input { accent-color: var(--primary); }
+  .g-slider input { flex: 1; accent-color: var(--primary); }
+  .g-val { font-size: 10px; color: var(--text-3); width: 32px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
 </style>
