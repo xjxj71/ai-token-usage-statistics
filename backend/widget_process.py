@@ -54,11 +54,14 @@ def _put_settings(base_url: str, payload: dict) -> dict | None:
 def _action(fn):
     """Wrap *fn* in ``System.Action`` for ``Control.BeginInvoke`` (GUI marshal).
 
-    pythonnet's clr is loaded by ``import webview`` in the real widget process,
-    so ``System.Action`` is importable there. Pure unit-test processes may lack
-    clr/.NET — fall back to the bare callable so a fake native can invoke it
-    synchronously. This keeps the unit tests free of a real pythonnet dependency
-    while production always marshals a genuine delegate onto the GUI thread.
+    pythonnet's clr is loaded by ``webview.start()`` (guilib.initialize imports
+    the winforms platform), so ``System.Action`` is importable by the time any
+    js_api / event callback runs. Pure unit-test processes may lack clr/.NET —
+    fall back to the bare callable so a fake native can invoke it synchronously,
+    keeping the unit tests free of a real pythonnet dependency. Should the import
+    or delegate construction ever fail in production, the error raises back on the
+    calling worker thread, where pywebview's bottle layer turns it into a JS
+    reject (it does not crash the process).
     """
     try:
         from System import Action
@@ -106,6 +109,7 @@ class _WidgetApi:
         self._base_url = base_url
         self._opacity_lock = threading.Lock()
         self._opacity_timer: threading.Timer | None = None
+        self._last_opacity: float | None = None
 
     def set_on_top(self, on_top: bool) -> None:
         v = bool(on_top)
@@ -113,7 +117,15 @@ class _WidgetApi:
         if native is not None:
             # native（BrowserForm）为准；不走 window.on_top —— 那会再经
             # winforms.set_on_top 的无 marshaling 直赋危险路径。
-            native.BeginInvoke(_action(lambda: setattr(native, "TopMost", v)))
+            def apply():
+                # BeginInvoke 回调在 .NET GUI 线程执行，pywebview 未装
+                # ThreadException 处理：未捕获异常会重抛进消息循环终止进程，
+                # run_widget 的 try/except 兜不住 → 必须内层兜底。
+                try:
+                    native.TopMost = v
+                except Exception:
+                    logger.debug("set_on_top apply failed", exc_info=True)
+            native.BeginInvoke(_action(apply))
         threading.Thread(
             target=_put_settings,
             args=(self._base_url, {"on_top": v}),
@@ -132,9 +144,10 @@ class _WidgetApi:
                     # exstyle（恢复 APPWINDOW）→ 必须随后重施加任务栏隐藏。
                     _apply_taskbar_style(native)
                 except Exception:
-                    logger.debug("set_opacity apply failed", exc_info=True)
+                    logger.warning("set_opacity apply failed", exc_info=True)
             native.BeginInvoke(_action(apply))
         with self._opacity_lock:
+            self._last_opacity = v
             if self._opacity_timer is not None:
                 self._opacity_timer.cancel()
             self._opacity_timer = threading.Timer(
@@ -142,6 +155,21 @@ class _WidgetApi:
             )
             self._opacity_timer.daemon = True
             self._opacity_timer.start()
+
+    def flush_opacity(self, *args) -> None:
+        """closing 事件（GUI 线程同步）：cancel 挂起 Timer + 同步落盘最终 opacity。
+
+        拖滑杆后 0.5s 内关窗会丢最后一次设置（daemon Timer 随进程退出被杀）。
+        继承 _BoundsSaver.flush 先例：closing 在 native 销毁前同步触发，_put_lock
+        串行化保证与 bounds flush 的并发 PUT 不互相覆盖。
+        """
+        with self._opacity_lock:
+            if self._opacity_timer is not None:
+                self._opacity_timer.cancel()
+                self._opacity_timer = None
+            v = self._last_opacity
+        if v is not None:
+            _put_settings(self._base_url, {"opacity": v})
 
     def close_widget(self) -> None:
         if self._window is not None:
@@ -206,7 +234,7 @@ def _before_show_setup(window, opacity: float):
             native.Opacity = max(0.3, min(1.0, opacity))
             _apply_taskbar_style(native)
         except Exception:
-            logger.debug("before_show setup failed", exc_info=True)
+            logger.warning("before_show setup failed", exc_info=True)
     return handler
 
 
@@ -231,7 +259,13 @@ def _restore_size(window, width: int, height: int) -> None:
     try:
         native = getattr(window, "native", None)
         if native is not None:
-            native.BeginInvoke(_action(lambda: window.resize(width, height)))
+            def apply():
+                # GUI 线程回调未捕获异常会终止进程（见 set_on_top 注释）。
+                try:
+                    window.resize(width, height)
+                except Exception:
+                    logger.debug("widget size restore failed", exc_info=True)
+            native.BeginInvoke(_action(apply))
         else:
             window.resize(width, height)
     except Exception:
@@ -312,6 +346,7 @@ def run_widget() -> int:
         window.events.moved += saver.schedule
         window.events.resized += saver.schedule
         window.events.closing += saver.flush
+        window.events.closing += api.flush_opacity
         window.events.shown += lambda *args: _restore_size(window, width, height)
         # before_show 在 GUI 线程、Show 之前触发：清 WS_EX_APPWINDOW + 置
         # WS_EX_TOOLWINDOW 隐藏任务栏按钮（无闪烁），并施加初始 opacity。

@@ -380,3 +380,132 @@ def test_before_show_setup_exstyle_and_opacity(monkeypatch):
 def test_before_show_setup_tolerates_failure(monkeypatch):
     # native 缺失 → 异常被吞，不得抛进 GUI 事件线程
     wp._before_show_setup(SimpleNamespace(native=None), 1.0)()
+
+
+class StyleFakeNative(FakeNative):
+    """模型化 WinForms 在 Opacity 跨 1.0 边界时重断言 CreateParams exstyle。
+
+    跨 layered 边界（1.0 <-> <1.0）恢复 WS_EX_APPWINDOW 并丢弃 WS_EX_TOOLWINDOW，
+    与原生 probe 实测一致。exstyle 是与 fake user32 共享的唯一状态源。
+    """
+
+    def __init__(self, exstyle=0x00050100):
+        super().__init__()
+        self.exstyle = exstyle
+        self._opacity = 1.0
+        self.Handle = SimpleNamespace(ToInt32=lambda: 4242)
+
+    @property
+    def Opacity(self):
+        return self._opacity
+
+    @Opacity.setter
+    def Opacity(self, value):
+        old = self._opacity
+        self._opacity = value
+        if (old >= 1.0) != (value >= 1.0):
+            self.exstyle |= 0x40000
+            self.exstyle &= ~0x80
+
+
+def _style_windll(native):
+    def get_long(hwnd, index):
+        return native.exstyle
+
+    def set_long(hwnd, index, value):
+        native.exstyle = value
+        return value
+
+    def set_pos(*a):
+        return True
+
+    return SimpleNamespace(user32=SimpleNamespace(
+        GetWindowLongW=get_long, SetWindowLongW=set_long, SetWindowPos=set_pos,
+    ))
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_before_show_opacity_before_taskbar_order(monkeypatch):
+    """顺序回归：必须先 Opacity 后任务栏修复，对调两行须红。"""
+    native = StyleFakeNative()
+    monkeypatch.setattr(wp.ctypes, "windll", _style_windll(native))
+    wp._before_show_setup(SimpleNamespace(native=native), 0.6)()
+    assert native.Opacity == 0.6
+    assert native.exstyle & 0x80 == 0x80   # TOOLWINDOW 在位
+    assert native.exstyle & 0x40000 == 0   # APPWINDOW 清除
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_set_opacity_reapplies_taskbar_after_boundary(monkeypatch):
+    """运行时跨 1.0 边界后，set_opacity 须重施加任务栏隐藏。"""
+    monkeypatch.setattr(wp, "_put_settings", lambda b, p: {})
+    native = StyleFakeNative()  # 初始 opacity 1.0
+    monkeypatch.setattr(wp.ctypes, "windll", _style_windll(native))
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
+    api.set_opacity(0.6)  # 跨 1.0 → 重断言 → 随后重施加
+    assert native.exstyle & 0x80 == 0x80
+    assert native.exstyle & 0x40000 == 0
+    with api._opacity_lock:
+        if api._opacity_timer is not None:
+            api._opacity_timer.cancel()
+
+
+@pytest.mark.unit
+def test_set_on_top_swallows_gui_callback_exception(monkeypatch):
+    puts = []
+    monkeypatch.setattr(wp, "_put_settings", lambda b, p: puts.append(p) or {})
+
+    class RaisingNative(FakeNative):
+        @property
+        def TopMost(self):
+            return False
+
+        @TopMost.setter
+        def TopMost(self, v):
+            raise RuntimeError("form disposing")
+
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=RaisingNative())
+    api.set_on_top(True)  # GUI 回调异常被内层兜底，不穿透到消息循环
+    assert _wait_for(lambda: puts == [{"on_top": True}])
+
+
+@pytest.mark.unit
+def test_restore_size_swallows_gui_callback_exception():
+    class GuiRaisingWindow:
+        native = FakeNative()
+
+        def resize(self, width, height):
+            raise RuntimeError("window already destroyed")
+
+    wp._restore_size(GuiRaisingWindow(), 320, 480)  # 内层兜底，不穿透
+
+
+@pytest.mark.unit
+def test_flush_opacity_cancels_timer_and_saves(monkeypatch):
+    puts = []
+    monkeypatch.setattr(wp, "_put_settings", lambda b, p: puts.append(p) or {})
+    monkeypatch.setattr(wp, "_apply_taskbar_style", lambda n: None)
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=FakeNative())
+    api.set_opacity(0.4)
+    api.set_opacity(0.7)
+    pending = api._opacity_timer
+    api.flush_opacity()  # closing：cancel 挂起 Timer + 同步落盘
+    assert puts == [{"opacity": 0.7}]  # 恰 1 次同步 PUT，值为最后设置
+    assert api._opacity_timer is None
+    assert pending.finished.is_set()  # Timer 被 cancel
+    time.sleep(0.7)  # 防抖窗口过后仍恰 1 次（无迟到 PUT）
+    assert puts == [{"opacity": 0.7}]
+
+
+@pytest.mark.unit
+def test_flush_opacity_noop_when_unset(monkeypatch):
+    puts = []
+    monkeypatch.setattr(wp, "_put_settings", lambda b, p: puts.append(p) or {})
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api.flush_opacity()  # 从未 set_opacity → 不落盘
+    assert puts == []
