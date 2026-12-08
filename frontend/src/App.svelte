@@ -151,15 +151,28 @@
     loadData(1);
   }
 
+  // 勾选 PUT 链式串行：极快连点按序入链，执行时读最新 widgetSettings.agents
+  // （latest-wins），链尾即最终意图，避免乱序直发丢失最后意图
+  let agentsPutChain: Promise<unknown> = Promise.resolve();
+  // 链在途期间抑制自身 PUT 回声的重拉：回声带旧服务端值会覆盖乐观最新态，
+  // 使链尾读到的"最新意图"回退；跨面变更在链清空后的下一次事件收敛
+  let agentsPutPending = 0;
   function handleToggleAgent(id: string) {
     const base = monitoredAgents;
     const next = base.includes(id) ? base.filter((a) => a !== id) : [...base, id];
     // 全部取消 → agents=[] → 回退默认（有数据的全部 agent），与小组件语义一致
     widgetSettings = { ...widgetSettings, agents: next }; // 乐观更新
-    updateWidgetSettings({ agents: next }).catch(() => {
-      // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧
-      fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
-    });
+    agentsPutPending++;
+    agentsPutChain = agentsPutChain.then(() =>
+      updateWidgetSettings({ agents: widgetSettings.agents }) // 执行时读最新态 = latest-wins
+        .catch(() => {
+          // 失败重拉服务端真值，避免乐观 UI 与持久化静默分歧
+          fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
+        })
+        .finally(() => {
+          agentsPutPending--;
+        }),
+    );
   }
 
   function handlePageChange(page: number) {
@@ -302,8 +315,11 @@
         } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
         } else if (event?.type === "settings_changed" && event.keys?.includes("widget")) {
-          // 跨面同步：小组件侧改勾选 → 浏览器端重拉收敛（自身 PUT 回声重拉同值，无副作用）
-          fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
+          // 跨面同步：小组件侧改勾选 → 浏览器端重拉收敛；
+          // 自身 PUT 链在途时回声会带旧值覆盖乐观态，跳过（见 agentsPutPending）
+          if (!agentsPutPending) {
+            fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
+          }
         }
       },
     );

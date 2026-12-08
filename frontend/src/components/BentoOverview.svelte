@@ -31,13 +31,19 @@
   const visibleStatuses = $derived(agentStatuses.filter((s) => monitoredAgents.includes(s.agent)));
   let pickOpen = $state(false);
   let statusEl: HTMLDivElement;
+  let gearEl: HTMLButtonElement;
+  // 关闭弹层统一归还焦点到齿轮，键盘用户不丢焦点位置
+  function closePick() {
+    pickOpen = false;
+    gearEl?.focus();
+  }
   // 点击外部关闭弹层：contains 判定整个状态卡（齿轮与弹层都在卡内），
   // 点齿轮/复选框不会误关；Escape 同样关闭
   function onWindowClick(e: MouseEvent) {
-    if (pickOpen && statusEl && !statusEl.contains(e.target as Node)) pickOpen = false;
+    if (pickOpen && statusEl && !statusEl.contains(e.target as Node)) closePick();
   }
   function onWindowKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") pickOpen = false;
+    if (e.key === "Escape" && pickOpen) closePick();
   }
 
   function delta(cur: number, prev: number | undefined | null): number | undefined {
@@ -217,8 +223,8 @@
       <div class="tile b-status" class:picking={pickOpen} bind:this={statusEl}>
         <div class="t-label">Agent 状态
           <span class="b-label-right">实时
-            <button class="b-gear" aria-label="选择展示的 Agent" title="选择展示的 Agent"
-              aria-expanded={pickOpen} onclick={() => (pickOpen = !pickOpen)}>⚙</button>
+            <button class="b-gear" bind:this={gearEl} aria-label="选择展示的 Agent" title="选择展示的 Agent"
+              aria-expanded={pickOpen} onclick={() => (pickOpen ? closePick() : (pickOpen = true))}>⚙</button>
           </span>
         </div>
         {#if pickOpen}
@@ -232,7 +238,8 @@
               <span class="a-state {s.state}">{s.state === "running" ? "运行中" : s.state === "completed" ? "已完成" : "空闲"}</span>
             </span>
           {:else}
-            {#if !agentStatuses.length}<span class="a-empty">加载中…</span>{:else}<span class="a-empty">暂无勾选的 agent</span>{/if}
+            <!-- monitored 空 = 默认解析源（fetchAgents）未就绪，属首载而非"无勾选" -->
+            {#if !agentStatuses.length || !monitoredAgents.length}<span class="a-empty">加载中…</span>{:else}<span class="a-empty">暂无勾选的 agent</span>{/if}
           {/each}
         </div>
       </div>
@@ -451,8 +458,10 @@
   /* contain:size 切断 echarts 内层 div 的 px 高度反馈回 grid 行内在尺寸：
      否则右列变矮时趋势卡被上一次 resize 的旧高度顶住（只涨不缩），
      高度等式失效。尺寸containment 后内在贡献=min-height 240 兜底，
-     实际高度仍由 flex stretch + ResizeObserver resize 驱动 */
-  .bento :global(.chart-body) { flex: 1; min-height: 240px; height: auto !important; contain: size layout; }
+     实际高度仍由 flex stretch + ResizeObserver resize 驱动。
+     仅 size 不含 layout：layout 会产生堆叠上下文，把 echarts tooltip
+     压到卡片光斑（::before z-index:1）之下 */
+  .bento :global(.chart-body) { flex: 1; min-height: 240px; height: auto !important; contain: size; }
 
   @media (max-width: 1400px) {
     .bento { grid-template-columns: repeat(4, 1fr); }
