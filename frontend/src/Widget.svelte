@@ -7,6 +7,7 @@
     type AgentStatusItem, type WidgetSettings,
   } from "./api/client";
   import { formatNumber } from "./motion";
+  import { sortAgentStatuses } from "./utils/agentStatus";
   import { agentColor, syncThemeFromBackend } from "./theme.svelte.ts";
   import type { SummaryResponse, QuotaSnapshot } from "./types";
   import WidgetCard from "./components/widget/WidgetCard.svelte";
@@ -39,7 +40,7 @@
 
   // agents=[] 语义为默认（有数据的全部 agent）；全部取消勾选会回到默认
   const monitoredAgents = $derived(settings.agents.length ? settings.agents : knownAgents);
-  const visibleStatuses = $derived(statuses.filter((s) => monitoredAgents.includes(s.agent)));
+  const visibleStatuses = $derived(sortAgentStatuses(statuses.filter((s) => monitoredAgents.includes(s.agent))));
   const allAgentIds = $derived(statuses.length ? statuses.map((s) => s.agent) : knownAgents);
   const agentTotals = $derived.by(() => {
     const m = new Map<string, number>();
@@ -144,7 +145,8 @@
         }
       },
     );
-    const tick = setInterval(() => (now = Date.now()), 30_000);
+    // 1s tick：驱动秒级「已运行/已完成」时长文案（v0.2.2 ⑤）
+    const tick = setInterval(() => (now = Date.now()), 1_000);
     return () => {
       es.close();
       clearInterval(tick);

@@ -1,28 +1,15 @@
 <script lang="ts">
   import type { AgentStatusItem } from "../../api/client";
   import { agentColor } from "../../theme.svelte.ts";
+  import { statusLabel } from "../../utils/agentStatus";
 
   let { status, now }: { status: AgentStatusItem; now: number } = $props();
-
-  const STATE_TEXT: Record<AgentStatusItem["state"], string> = {
-    running: "运行中",
-    completed: "已完成",
-    idle: "空闲",
-  };
-
-  const ago = $derived.by(() => {
-    if (status.state !== "completed" || !status.last_activity) return "";
-    const mins = Math.max(0, Math.floor((now - new Date(status.last_activity).getTime()) / 60000));
-    return mins < 1 ? "刚刚" : `${mins} 分钟前`;
-  });
 </script>
 
 <div class="s-row">
   <span class="s-dot {status.state}"></span>
   <span class="s-name" style="color:{agentColor(status.agent)}">{status.agent}</span>
-  <span class="s-state {status.state}">
-    {STATE_TEXT[status.state]}{#if ago} · {ago}{/if}
-  </span>
+  <span class="s-state {status.state}">{statusLabel(status, now)}</span>
 </div>
 
 <style>
