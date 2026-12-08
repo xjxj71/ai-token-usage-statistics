@@ -171,6 +171,37 @@ class _WidgetApi:
         if v is not None:
             _put_settings(self._base_url, {"opacity": v})
 
+    def fit_height(self, height) -> None:
+        """前端内容自然高度 → 窗口高度（js_api worker 线程调用）。
+
+        只动高度，宽度/位置不动；clamp [240,900]。deadband 2px 吸收分数 DPI
+        舍入与测量抖动。不用 window.resize（抢焦点 + 宽度 int 往返漂移）。
+        """
+        try:
+            h = round(float(height))  # round(float) 已返回 int（RUF046）
+        except (TypeError, ValueError):
+            return
+        h = max(240, min(900, h))
+        window = self._window
+        native = getattr(window, "native", None) if window is not None else None
+        if native is None:
+            return
+
+        def apply():
+            try:
+                scale = native._scale
+                if abs(int(native.Height / scale) - h) <= 2:
+                    return
+                hwnd = native.Handle.ToInt32()
+                ctypes.windll.user32.SetWindowPos(
+                    hwnd, None, 0, 0, native.Width, int(h * scale),
+                    0x2 | 0x4 | 0x10,  # NOMOVE|NOZORDER|NOACTIVATE
+                )
+            except Exception:
+                logger.debug("fit_height apply failed", exc_info=True)
+
+        native.BeginInvoke(_action(apply))
+
     def close_widget(self) -> None:
         if self._window is not None:
             self._window.destroy()

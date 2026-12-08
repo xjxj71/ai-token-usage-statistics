@@ -509,3 +509,112 @@ def test_flush_opacity_noop_when_unset(monkeypatch):
     api = wp._WidgetApi("http://127.0.0.1:8002")
     api.flush_opacity()  # 从未 set_opacity → 不落盘
     assert puts == []
+
+
+class FitFakeNative(FakeNative):
+    """fit_height 用 BrowserForm fake：物理像素 Width/Height + 分数 DPI _scale。
+
+    WinForms Form.Width/Height 是物理像素；_scale = GetDpiForWindow/96
+    （winforms.py 源码确认）。1.5 模拟 144 DPI 分数缩放。
+    """
+
+    def __init__(self, width=480, height=600, scale=1.5):
+        super().__init__()
+        self.Width = width
+        self.Height = height
+        self._scale = scale
+        self.Handle = SimpleNamespace(ToInt32=lambda: 777)
+
+
+def _fit_windll(pos_calls):
+    def set_pos(hwnd, after, x, y, w, h, flags):
+        pos_calls.append((hwnd, after, x, y, w, h, flags))
+        return True
+
+    return SimpleNamespace(user32=SimpleNamespace(SetWindowPos=set_pos))
+
+
+def _fit_api(native):
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
+    return api
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_fit_height_clamps(monkeypatch):
+    pos_calls = []
+    monkeypatch.setattr(wp.ctypes, "windll", _fit_windll(pos_calls))
+    native = FitFakeNative()  # 物理 600 / scale 1.5 → 逻辑当前高 400
+    api = _fit_api(native)
+
+    api.fit_height(100)  # 低于下限 → 240
+    assert pos_calls[-1][5] == int(240 * 1.5)
+    api.fit_height(5000)  # 高于上限 → 900
+    assert pos_calls[-1][5] == int(900 * 1.5)
+    n = len(pos_calls)
+    api.fit_height("x")  # 坏值：不调 SetWindowPos，也不 marshaling
+    api.fit_height(None)
+    assert len(pos_calls) == n
+    assert len(native.calls) == n
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_fit_height_deadband(monkeypatch):
+    pos_calls = []
+    monkeypatch.setattr(wp.ctypes, "windll", _fit_windll(pos_calls))
+    native = FitFakeNative()  # 逻辑当前高 400
+    api = _fit_api(native)
+
+    api.fit_height(401)  # ±2px 内：吸收分数 DPI 舍入与测量抖动
+    api.fit_height(402)
+    api.fit_height(399)
+    api.fit_height(398)
+    assert pos_calls == []
+    api.fit_height(403)  # 超出 deadband → 触发
+    assert len(pos_calls) == 1
+    assert pos_calls[0][5] == int(403 * 1.5)
+    api.fit_height(397)  # 负方向同样触发
+    assert len(pos_calls) == 2
+    assert pos_calls[1][5] == int(397 * 1.5)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_fit_height_marshals_physical_width_and_flags(monkeypatch):
+    """BeginInvoke marshaling + flags==0x16 + 宽度物理原值 + 高=int(h*scale)。"""
+    pos_calls = []
+    puts = []
+    monkeypatch.setattr(wp.ctypes, "windll", _fit_windll(pos_calls))
+    monkeypatch.setattr(wp, "_put_settings", lambda b, p: puts.append(p) or {})
+    native = FitFakeNative(width=480, height=600, scale=1.5)
+    api = _fit_api(native)
+
+    api.fit_height(300)
+    assert len(native.calls) == 1  # 经 BeginInvoke，而非 worker 线程直调
+    assert pos_calls == [(777, None, 0, 0, 480, int(300 * 1.5), 0x2 | 0x4 | 0x10)]
+    assert pos_calls[0][6] == 0x16  # NOMOVE|NOZORDER|NOACTIVATE（不抢焦点）
+    assert pos_calls[0][4] == native.Width  # 宽度物理原值，无 int 往返漂移
+    assert puts == []  # fit_height 自身不 PUT；持久化走 resized→_BoundsSaver 既有链路
+
+
+@pytest.mark.unit
+def test_fit_height_without_native_noop():
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api.fit_height(300)  # _window 尚未挂接（shown 前）→ 不抛
+    api._window = SimpleNamespace(native=None)
+    api.fit_height(300)  # native 缺失 → 不抛
+
+
+@pytest.mark.unit
+def test_fit_height_swallows_gui_callback_exception():
+    class BrokenNative(FakeNative):
+        @property
+        def _scale(self):
+            raise RuntimeError("form disposing")
+
+    native = BrokenNative()
+    api = _fit_api(native)
+    api.fit_height(300)  # GUI 回调异常被内层兜底，不穿透到消息循环
+    assert len(native.calls) == 1

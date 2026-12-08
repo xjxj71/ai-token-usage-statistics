@@ -77,13 +77,49 @@
     }
   }
 
+  // ── 窗口高度自适应（v0.2.1 ②）────────────────────────────────
+  // 无边框窗口无手动 resize 通道，fit 仅由内容变化触发。测量用同步
+  // height:auto 切换（同一 JS task 还原，无绘制中间态）；Python 侧
+  // fit_height 走 SetWindowPos（不用 window.resize：抢焦点 + 宽度漂移）。
+  let widgetEl: HTMLDivElement;
+  let fitTimer: ReturnType<typeof setTimeout> | null = null;
+  let initialLoaded = $state(false);
+
+  function measureNaturalHeight(): number {
+    if (!widgetEl) return 0;
+    widgetEl.style.height = "auto";      // 内联覆盖 100vh
+    const h = widgetEl.offsetHeight;     // 同步 reflow：自然内容高度
+    widgetEl.style.height = "";          // 还原（同一 JS task，无绘制中间态）
+    return h;
+  }
+  function scheduleFit() {
+    if (fitTimer) clearTimeout(fitTimer);
+    fitTimer = setTimeout(runFit, 200);
+  }
+  function runFit() {
+    fitTimer = null;
+    const api = (window as any).pywebview?.api;
+    if (!api?.fit_height) return;        // 浏览器 dev：no-op
+    const h = measureNaturalHeight();
+    if (h > 0) api.fit_height(h);
+  }
+
+  $effect(() => {
+    void visibleStatuses; void agentTotals; void quotaItems;
+    void settings.cards; void showSettings; void allAgentIds;
+    if (!initialLoaded) return;
+    scheduleFit();
+  });
+
   onMount(() => {
     fetchConfig().then((c) => (rate = c.usd_to_cny_rate)).catch(() => {});
     fetchAgents().then((a) => (knownAgents = a)).catch(() => {});
-    fetchWidgetSettings().then((s) => (settings = s)).catch(() => {});
+    const p1 = fetchWidgetSettings().then((s) => (settings = s)).catch(() => {});
     syncThemeFromBackend();
-    fetchAgentStatus().then((r) => (statuses = r.agents)).catch(() => {});
-    loadAll();
+    const p2 = fetchAgentStatus().then((r) => (statuses = r.agents)).catch(() => {});
+    const p3 = loadAll();
+    // 首载门控：三路数据齐备后才允许 fit，避免加载中间态把窗口缩到空内容高
+    Promise.allSettled([p1, p2, p3]).then(() => (initialLoaded = true));
     const es = createEventSource(
       () => loadAll(),
       () => (connected = false),
@@ -102,6 +138,7 @@
       es.close();
       clearInterval(tick);
       if (settingsPutTimer) clearTimeout(settingsPutTimer);
+      if (fitTimer) clearTimeout(fitTimer);
     };
   });
 
@@ -178,7 +215,7 @@
   }
 </script>
 
-<div class="widget">
+<div class="widget" bind:this={widgetEl}>
   <header class="w-head">
     <span class="w-title">≡ Token 统计</span>
     <span class="w-actions">
