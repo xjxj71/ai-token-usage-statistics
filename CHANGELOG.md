@@ -124,6 +124,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.2.0] - 2026-12-08
+
+### Fixed
+- **Hermes 状态语义**：精确信号改为「open 会话 AND（未过期 turn 租约 OR 会话活动 ≤600s）」，消除会话级误报；租约计数过滤过期行 + `expires_max` 存入 collector_state 并在 monitor 时刻重估，封死采集器崩溃后残留租约导致的恒 running 冻结窗口；`last_activity_hint` 修复小时桶低报
+- **置顶按钮无响应/死锁**：`set_on_top` / `set_opacity` / `_restore_size` 等 GUI 属性修改统一走 `BeginInvoke` marshaling 到 GUI 线程（此前跨线程直调 WebView 属性导致无响应或死锁），回调异常兜底；关闭时 flush 未落盘的 opacity
+- **托盘点击行为**：单击无动作、双击打开主面板、右击菜单保留（时间戳判双击，替代原单击即打开）
+
+### Changed
+- **状态区高度自适应**：状态卡 `flex: 0 1 auto` + `max-height: 280px`，少量 agent 时贴合内容不再大留白，超出时内部滚动，底栏恒驻
+- **任务栏隐藏小组件**：`before_show` 清除 `WS_EX_APPWINDOW`、置 `WS_EX_TOOLWINDOW`（先设 Opacity 后改 exstyle），小组件不再占用任务栏按钮/缩略图，仅保留托盘图标
+- **SSE onOpen 补拉**：EventSource 打开时补拉一次 agent 状态，治愈首拉失败永驻与重连后状态陈旧
+- **reconcile 防护**：设置对账保留本地 opacity / on_top 值，防止远端旧设置覆盖
+
+### Added
+- **小组件透明度可调（30–100%）**：设置面板新增透明度滑杆，`opacity` 设置项（[0.3, 1.0]）贯通后端 API → 持久化 → 子进程启动参数 → 窗口 layered 属性
+- **概览页 Agent 状态条**：实时动态与分布图之间新增整行 `b-status` 状态条，chips 按运行中/已完成/空闲着色，SSE 实时刷新，不影响现有卡片布局
+
 ## [0.1.18] - 2026-12-08
 
 ### Added
