@@ -23,6 +23,7 @@ def test_defaults_include_theme_and_widget(settings_file):
     assert s["widget"]["agents"] == []
     assert s["widget"]["on_top"] is True
     assert s["widget"]["bounds"] is None
+    assert s["widget"]["opacity"] == 1.0
 
 
 @pytest.mark.unit
@@ -59,15 +60,38 @@ async def test_bounds_roundtrip_and_reset(settings_file):
 
 
 @pytest.mark.unit
+async def test_opacity_roundtrip(settings_file):
+    await maintenance.update_app_settings({"widget": {"opacity": 0.6}})
+    s = maintenance.get_app_settings()
+    assert s["widget"]["opacity"] == 0.6
+    assert s["widget"]["on_top"] is True  # 未触碰的字段保持
+    # 区间端点合法
+    await maintenance.update_app_settings({"widget": {"opacity": 0.3}})
+    assert maintenance.get_app_settings()["widget"]["opacity"] == 0.3
+    await maintenance.update_app_settings({"widget": {"opacity": 1.0}})
+    assert maintenance.get_app_settings()["widget"]["opacity"] == 1.0
+
+
+@pytest.mark.unit
+async def test_opacity_rejects_invalid(settings_file):
+    for bad in (0.1, 1.5, "x", True):
+        with pytest.raises(ValueError):
+            await maintenance.update_app_settings({"widget": {"opacity": bad}})
+
+
+@pytest.mark.unit
 def test_corrupt_file_falls_back_to_defaults(settings_file):
     settings_file.write_text(
-        json.dumps({"widget": {"cards": "bad", "on_top": "yes"}, "theme": "x"}),
+        json.dumps(
+            {"widget": {"cards": "bad", "on_top": "yes", "opacity": "bad"}, "theme": "x"}
+        ),
         encoding="utf-8",
     )
     s = maintenance.get_app_settings()
     assert s["theme"] == "amber"
     assert s["widget"]["cards"] == maintenance._DEFAULT_APP_SETTINGS["widget"]["cards"]
     assert s["widget"]["on_top"] is True
+    assert s["widget"]["opacity"] == 1.0
 
 
 @pytest.mark.unit

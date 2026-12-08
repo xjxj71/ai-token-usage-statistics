@@ -8,11 +8,29 @@ the manual GUI acceptance pass (task 12).
 from __future__ import annotations
 
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from backend import widget_process as wp
+
+
+class FakeNative:
+    """BrowserForm fake: BeginInvoke executes the delegate synchronously.
+
+    Real Control.BeginInvoke posts the Action to the GUI thread; here we run it
+    inline so assertions observe the effect immediately. Works with both a real
+    System.Action delegate and wp._action's bare-callable fallback (clr absent),
+    so the unit tests never depend on a real pythonnet/.NET runtime.
+    """
+
+    def __init__(self):
+        self.calls = []
+
+    def BeginInvoke(self, action):
+        self.calls.append(action)
+        action()
 
 
 class FakeWindow:
@@ -126,6 +144,7 @@ class WinFormsLikeWindow:
         self.x = x
         self.y = y
         self.resize_calls = []
+        self.native = FakeNative()  # _restore_size 经 BeginInvoke marshaling
         outer = (max(width, self.MIN[0]), max(height, self.MIN[1]))
         client = (outer[0] - self.NC_W, outer[1] - self.NC_H)
         self._size = (max(client[0], self.MIN[0]), max(client[1], self.MIN[1]))
@@ -180,3 +199,184 @@ def test_restore_size_tolerates_failure():
             raise RuntimeError("window already destroyed")
 
     wp._restore_size(BrokenWindow(), 320, 480)  # 不得抛进事件线程
+
+
+@pytest.mark.unit
+def test_restore_size_marshals_via_begin_invoke():
+    """shown 在 worker 线程：resize 必须经 native.BeginInvoke，而非直调。"""
+    win = WinFormsLikeWindow(320, 480)
+    wp._restore_size(win, 320, 480)
+    assert len(win.native.calls) == 1  # 经 BeginInvoke marshaling
+    assert win.resize_calls == [(320, 480)]
+    assert (win.width, win.height) == (320, 480)
+
+
+def _wait_for(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+@pytest.mark.unit
+def test_set_on_top_marshals_and_persists(monkeypatch):
+    puts = []
+    monkeypatch.setattr(
+        wp, "_put_settings", lambda base, payload: puts.append(payload) or {}
+    )
+    native = FakeNative()
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
+
+    api.set_on_top(False)
+    assert native.TopMost is False  # 经 BeginInvoke 同步执行后生效
+    assert len(native.calls) == 1
+    assert _wait_for(lambda: len(puts) == 1)
+    assert puts == [{"on_top": False}]
+
+    api.set_on_top(True)
+    assert native.TopMost is True
+    assert _wait_for(lambda: len(puts) == 2)
+    assert puts[-1] == {"on_top": True}
+
+
+@pytest.mark.unit
+def test_set_on_top_without_native_still_persists(monkeypatch):
+    puts = []
+    monkeypatch.setattr(
+        wp, "_put_settings", lambda base, payload: puts.append(payload) or {}
+    )
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=None)
+    api.set_on_top(True)  # native 缺失不得抛
+    assert _wait_for(lambda: puts == [{"on_top": True}])
+
+
+@pytest.mark.unit
+def test_set_opacity_marshals_and_debounces(monkeypatch):
+    puts = []
+    style_calls = []
+    monkeypatch.setattr(
+        wp, "_put_settings", lambda base, payload: puts.append(payload) or {}
+    )
+    # 任务栏重施加走 ctypes.windll（仅 Windows）；此处记录调用以验证集成，
+    # 保持本测试跨平台、不依赖真实 windll/pythonnet。
+    monkeypatch.setattr(wp, "_apply_taskbar_style", lambda n: style_calls.append(n))
+    native = FakeNative()
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
+
+    api.set_opacity(0.8)
+    api.set_opacity(0.5)
+    api.set_opacity(0.6)
+    assert native.Opacity == 0.6  # 即时应用，最后一次为准
+    assert len(native.calls) == 3  # 每次都 marshaling
+    assert len(style_calls) == 3  # Opacity 后重施加任务栏隐藏（跨 1.0 边界兜底）
+    time.sleep(0.7)  # 防抖 0.5s
+    assert puts == [{"opacity": 0.6}]  # 恰 1 次 PUT，值为最后一次
+
+
+@pytest.mark.unit
+def test_set_opacity_clamps(monkeypatch):
+    monkeypatch.setattr(wp, "_put_settings", lambda base, payload: {})
+    monkeypatch.setattr(wp, "_apply_taskbar_style", lambda n: None)
+    native = FakeNative()
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
+    api.set_opacity(0.1)
+    assert native.Opacity == 0.3
+    api.set_opacity(1.5)
+    assert native.Opacity == 1.0
+    with api._opacity_lock:  # 取消挂起防抖，避免测试后迟到 PUT
+        if api._opacity_timer is not None:
+            api._opacity_timer.cancel()
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_apply_taskbar_style_bits_and_idempotent(monkeypatch):
+    ex_holder = [0x00050100]  # APPWINDOW|CONTROLPARENT|WINDOWEDGE
+    set_calls = []
+    pos_calls = []
+
+    def get_long(hwnd, index):
+        assert index == -20
+        return ex_holder[0]
+
+    def set_long(hwnd, index, value):
+        set_calls.append((hwnd, index, value))
+        ex_holder[0] = value
+        return value
+
+    def set_pos(hwnd, after, x, y, w, h, flags):
+        pos_calls.append(flags)
+        return True
+
+    fake = SimpleNamespace(user32=SimpleNamespace(
+        GetWindowLongW=get_long, SetWindowLongW=set_long, SetWindowPos=set_pos,
+    ))
+    monkeypatch.setattr(wp.ctypes, "windll", fake)
+    native = SimpleNamespace(Handle=SimpleNamespace(ToInt32=lambda: 999))
+
+    wp._apply_taskbar_style(native)
+    assert set_calls == [(999, -20, (0x00050100 & ~0x40000) | 0x80)]
+    assert pos_calls == [0x1 | 0x2 | 0x4 | 0x20 | 0x10]
+    assert ex_holder[0] & 0x40000 == 0
+    assert ex_holder[0] & 0x80 == 0x80
+    # 幂等：位已正确 → 不再写（高频 opacity 拖动不 spam FRAMECHANGED）
+    wp._apply_taskbar_style(native)
+    assert len(set_calls) == 1
+    assert len(pos_calls) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_before_show_setup_exstyle_and_opacity(monkeypatch):
+    ex_holder = [0x00050100]  # APPWINDOW|CONTROLPARENT|WINDOWEDGE
+    set_calls = []
+    pos_calls = []
+
+    def get_long(hwnd, index):
+        assert index == -20  # GWL_EXSTYLE
+        return ex_holder[0]
+
+    def set_long(hwnd, index, value):
+        set_calls.append((hwnd, index, value))
+        ex_holder[0] = value
+        return value
+
+    def set_pos(hwnd, after, x, y, w, h, flags):
+        pos_calls.append((hwnd, flags))
+        return True
+
+    fake = SimpleNamespace(user32=SimpleNamespace(
+        GetWindowLongW=get_long, SetWindowLongW=set_long, SetWindowPos=set_pos,
+    ))
+    monkeypatch.setattr(wp.ctypes, "windll", fake)
+
+    native = SimpleNamespace(Handle=SimpleNamespace(ToInt32=lambda: 12345), Opacity=1.0)
+    window = SimpleNamespace(native=native)
+
+    wp._before_show_setup(window, 0.6)()
+    # 清 WS_EX_APPWINDOW(0x40000) + 置 WS_EX_TOOLWINDOW(0x80)
+    assert set_calls == [(12345, -20, (0x00050100 & ~0x40000) | 0x80)]
+    assert ex_holder[0] & 0x40000 == 0
+    assert ex_holder[0] & 0x80 == 0x80
+    # SWP_NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED|NOACTIVATE
+    assert pos_calls == [(12345, 0x1 | 0x2 | 0x4 | 0x20 | 0x10)]
+    assert native.Opacity == 0.6
+
+    # opacity 钳制 [0.3, 1.0]
+    for raw, expected in ((0.1, 0.3), (1.5, 1.0)):
+        native.Opacity = 1.0
+        wp._before_show_setup(window, raw)()
+        assert native.Opacity == expected
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_before_show_setup_tolerates_failure(monkeypatch):
+    # native 缺失 → 异常被吞，不得抛进 GUI 事件线程
+    wp._before_show_setup(SimpleNamespace(native=None), 1.0)()

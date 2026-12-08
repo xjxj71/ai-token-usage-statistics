@@ -22,6 +22,7 @@ class WidgetSettingsUpdate(BaseModel):
     agents: list[str] | None = None
     on_top: bool | None = None
     bounds: dict | None = None
+    opacity: float | None = None
 
 
 @router.put("/widget/settings")

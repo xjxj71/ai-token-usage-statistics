@@ -24,6 +24,19 @@ async def test_widget_settings_roundtrip(client):
     assert r.json()["on_top"] is False
 
 
+async def test_widget_opacity_roundtrip(client):
+    r = await client.put("/api/widget/settings", json={"opacity": 0.6})
+    assert r.status_code == 200
+    assert r.json()["settings"]["opacity"] == 0.6
+    r = await client.get("/api/widget/settings")
+    assert r.json()["opacity"] == 0.6
+
+
+async def test_widget_opacity_invalid_400(client):
+    r = await client.put("/api/widget/settings", json={"opacity": 0.1})
+    assert r.status_code == 400
+
+
 async def test_widget_settings_invalid_400(client):
     q: asyncio.Queue = asyncio.Queue()
     stream._subscribers.add(q)

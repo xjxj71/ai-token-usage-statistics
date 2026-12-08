@@ -12,7 +12,7 @@ every 24 hours.
 
 Runtime app settings (``data/app_settings.json``, defaults ← file ← env)
 also live here: retention/backup knobs plus ``theme`` (theme id shared with
-the desktop widget) and ``widget`` (cards / agents / on_top / window bounds).
+the desktop widget) and ``widget`` (cards / agents / on_top / bounds / opacity).
 Reads tolerate corrupt values (fall back to defaults); PUT updates are
 strictly validated.
 """
@@ -61,6 +61,7 @@ _DEFAULT_APP_SETTINGS: dict = {
         "agents": [],        # 空 = 默认「库里有数据的全部 agent」，由前端解析
         "on_top": True,
         "bounds": None,      # {x, y, width, height} 整数，或 None
+        "opacity": 1.0,      # 整窗不透明度 [0.3, 1.0]（Form.Opacity，LWA_ALPHA）
     },
 }
 
@@ -149,6 +150,9 @@ def _sanitize_widget(raw) -> dict:
     b = raw.get("bounds")
     if _is_bounds_dict(b):
         w["bounds"] = {k: b[k] for k in _BOUNDS_KEYS}
+    o = raw.get("opacity")
+    if isinstance(o, (int, float)) and not isinstance(o, bool) and 0.3 <= o <= 1.0:
+        w["opacity"] = float(o)
     return w
 
 
@@ -157,7 +161,7 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
     from backend.collectors.registry import COLLECTORS
 
     valid_agents = {c.name for c in COLLECTORS}
-    unknown = set(incoming) - {"cards", "agents", "on_top", "bounds"}
+    unknown = set(incoming) - {"cards", "agents", "on_top", "bounds", "opacity"}
     if unknown:
         raise ValueError(f"unknown widget keys: {sorted(unknown)}")
     out = dict(current)
@@ -184,6 +188,11 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
                 raise ValueError("bounds must be null or {x,y,width,height} integers")
             b = {k: b[k] for k in _BOUNDS_KEYS}
         out["bounds"] = b
+    if "opacity" in incoming:
+        o = incoming["opacity"]
+        if not isinstance(o, (int, float)) or isinstance(o, bool) or not (0.3 <= o <= 1.0):
+            raise ValueError("opacity must be a number in [0.3, 1.0]")
+        out["opacity"] = float(o)
     return out
 
 

@@ -51,21 +51,97 @@ def _put_settings(base_url: str, payload: dict) -> dict | None:
         return _http_json(f"{base_url}/api/widget/settings", "PUT", payload)
 
 
+def _action(fn):
+    """Wrap *fn* in ``System.Action`` for ``Control.BeginInvoke`` (GUI marshal).
+
+    pythonnet's clr is loaded by ``import webview`` in the real widget process,
+    so ``System.Action`` is importable there. Pure unit-test processes may lack
+    clr/.NET — fall back to the bare callable so a fake native can invoke it
+    synchronously. This keeps the unit tests free of a real pythonnet dependency
+    while production always marshals a genuine delegate onto the GUI thread.
+    """
+    try:
+        from System import Action
+    except ImportError:
+        return fn
+    return Action(fn)
+
+
+def _apply_taskbar_style(native) -> None:
+    """GUI-thread: hide the taskbar button (clear APPWINDOW, set TOOLWINDOW).
+
+    WinForms' default CreateParams exstyle carries WS_EX_APPWINDOW(0x40000),
+    which forces a taskbar button even alongside WS_EX_TOOLWINDOW(0x80) — both
+    bits must be fixed. ShowInTaskbar=False is NOT an option (RecreateHandle
+    destroys the WebView2 parent HWND).
+
+    Idempotent: only writes when the bits are wrong, so high-frequency opacity
+    dragging doesn't spam FRAMECHANGED. WinForms re-asserts its CreateParams
+    exstyle whenever Opacity crosses the 1.0 boundary (becoming/unbecoming
+    layered), so this must run AFTER any such Opacity change — both the initial
+    before_show apply and runtime set_opacity.
+    """
+    hwnd = native.Handle.ToInt32()
+    u = ctypes.windll.user32
+    u.GetWindowLongW.restype = ctypes.c_long
+    ex = u.GetWindowLongW(hwnd, -20) & 0xFFFFFFFF
+    desired = (ex & ~0x40000) | 0x80
+    if desired != ex:
+        u.SetWindowLongW(hwnd, -20, desired)
+        # SWP_NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED|NOACTIVATE
+        u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x20 | 0x10)
+
+
 class _WidgetApi:
-    """pywebview js_api — called from the widget frontend."""
+    """pywebview js_api — called from the widget frontend (worker thread!).
+
+    pywebview 6.2.1 runs js_api methods on a worker thread. Assigning WinForms
+    properties (TopMost/Opacity) directly from there races the GUI thread —
+    silently dropping the z-order change or deadlocking the process. Every
+    native mutation is marshaled via ``native.BeginInvoke(Action(...))``.
+    """
 
     def __init__(self, base_url: str):
         self._window = None
         self._base_url = base_url
+        self._opacity_lock = threading.Lock()
+        self._opacity_timer: threading.Timer | None = None
 
     def set_on_top(self, on_top: bool) -> None:
-        if self._window is not None:
-            self._window.on_top = bool(on_top)
+        v = bool(on_top)
+        native = self._window.native if self._window is not None else None
+        if native is not None:
+            # native（BrowserForm）为准；不走 window.on_top —— 那会再经
+            # winforms.set_on_top 的无 marshaling 直赋危险路径。
+            native.BeginInvoke(_action(lambda: setattr(native, "TopMost", v)))
         threading.Thread(
             target=_put_settings,
-            args=(self._base_url, {"on_top": bool(on_top)}),
+            args=(self._base_url, {"on_top": v}),
             daemon=True,
         ).start()
+
+    def set_opacity(self, value: float) -> None:
+        # 应用即时（GUI marshaling），持久化防抖 0.5s —— 滑杆拖动高频。
+        v = max(0.3, min(1.0, float(value)))
+        native = self._window.native if self._window is not None else None
+        if native is not None:
+            def apply():
+                try:
+                    native.Opacity = v
+                    # Opacity 跨越 1.0 边界会让 WinForms 重设 CreateParams
+                    # exstyle（恢复 APPWINDOW）→ 必须随后重施加任务栏隐藏。
+                    _apply_taskbar_style(native)
+                except Exception:
+                    logger.debug("set_opacity apply failed", exc_info=True)
+            native.BeginInvoke(_action(apply))
+        with self._opacity_lock:
+            if self._opacity_timer is not None:
+                self._opacity_timer.cancel()
+            self._opacity_timer = threading.Timer(
+                0.5, _put_settings, args=(self._base_url, {"opacity": v})
+            )
+            self._opacity_timer.daemon = True
+            self._opacity_timer.start()
 
     def close_widget(self) -> None:
         if self._window is not None:
@@ -113,6 +189,27 @@ class _BoundsSaver:
             logger.debug("widget bounds save failed", exc_info=True)
 
 
+def _before_show_setup(window, opacity: float):
+    """GUI-thread (before_show): hide taskbar button + apply initial opacity.
+
+    WS_EX_APPWINDOW forces a taskbar button even with WS_EX_TOOLWINDOW —
+    must clear it. ShowInTaskbar=False is NOT an option (RecreateHandle
+    destroys the WebView2 parent HWND).
+    """
+    def handler(*args):
+        try:
+            native = window.native
+            # Opacity FIRST: setting Form.Opacity < 1.0 makes WinForms re-assert
+            # its CreateParams exstyle (re-adding WS_EX_APPWINDOW and dropping
+            # WS_EX_TOOLWINDOW). The taskbar fix must therefore be the LAST style
+            # write, otherwise opacity < 1.0 silently restores the taskbar button.
+            native.Opacity = max(0.3, min(1.0, opacity))
+            _apply_taskbar_style(native)
+        except Exception:
+            logger.debug("before_show setup failed", exc_info=True)
+    return handler
+
+
 def _restore_size(window, width: int, height: int) -> None:
     """shown handler: re-apply the restored size to cancel the frameless shrink.
 
@@ -125,9 +222,18 @@ def _restore_size(window, width: int, height: int) -> None:
     the size after shown (border already None) makes Size == requested, so the
     save/restore round-trip is an exact fixed point — no per-machine delta
     bookkeeping, and MinimumSize still clamps at min_size.
+
+    shown fires on a worker thread; window.resize → winforms SetWindowPos from
+    there has the same cross-thread race as TopMost/Opacity. Marshal it onto the
+    GUI thread via native.BeginInvoke (shown is already set, so the @_shown_call
+    gate inside resize passes immediately once we run on the GUI thread).
     """
     try:
-        window.resize(width, height)
+        native = getattr(window, "native", None)
+        if native is not None:
+            native.BeginInvoke(_action(lambda: window.resize(width, height)))
+        else:
+            window.resize(width, height)
     except Exception:
         logger.debug("widget size restore failed", exc_info=True)
 
@@ -207,6 +313,11 @@ def run_widget() -> int:
         window.events.resized += saver.schedule
         window.events.closing += saver.flush
         window.events.shown += lambda *args: _restore_size(window, width, height)
+        # before_show 在 GUI 线程、Show 之前触发：清 WS_EX_APPWINDOW + 置
+        # WS_EX_TOOLWINDOW 隐藏任务栏按钮（无闪烁），并施加初始 opacity。
+        window.events.before_show += _before_show_setup(
+            window, float(resp.get("opacity", 1.0))
+        )
         webview.start()
         return 0
     except Exception as e:
