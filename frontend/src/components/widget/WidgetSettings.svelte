@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from "svelte";
+
   let {
     cards,
     selectedCards,
@@ -22,34 +24,49 @@
     onToggleOnTop: () => void;
     onOpacity: (v: number) => void;
   } = $props();
+
+  let rootEl: HTMLDivElement;
+
+  // checkbox DOM 与状态强制对齐（修 stale-checked）：
+  // 全部取消→agents=[] 回退默认全勾选时计算值 true→true 不变，Svelte 不回写
+  // 被原生点击翻过的 DOM。不能用 onclick preventDefault 纯状态驱动——Chromium
+  // 在 click 派发前就预翻 checked，preventDefault 会在派发后回滚预翻，真实点击
+  // 下 DOM 永远停在前一态（合成 click 无原生预翻故不复现）。保留 onchange 原生
+  // 翻转，另在状态变化后的 tick 把全部 checkbox 强制写回计算值兜底回退分支。
+  function syncChecked() {
+    const boxes = rootEl?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    if (!boxes) return;
+    let i = 0;
+    for (const c of cards) boxes[i++].checked = selectedCards.includes(c.id);
+    for (const a of agents) boxes[i++].checked = selectedAgents.includes(a);
+    if (boxes[i]) boxes[i].checked = onTop;
+  }
+  $effect(() => {
+    void selectedCards; void selectedAgents; void onTop;
+    tick().then(syncChecked);
+  });
 </script>
 
 <!-- onmousedown 仅阻止 easy_drag 整窗拖动劫持，非交互语义，无需 ARIA role -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="w-settings" onmousedown={(e) => e.stopPropagation()}>
-  <!-- checkbox 一律 onclick preventDefault 纯状态驱动（同 AgentPickPopover）：
-       全部取消→agents=[] 回退默认全勾选时计算值 true→true 不变，Svelte 不会
-       回写被原生点击翻过的 DOM，onchange 方案会留下 stale-checked 分歧 -->
+<div class="w-settings" bind:this={rootEl} onmousedown={(e) => e.stopPropagation()}>
   <div class="g-title">统计卡片</div>
   {#each cards as c (c.id)}
     <label class="g-item">
-      <input type="checkbox" checked={selectedCards.includes(c.id)}
-        onclick={(e) => { e.preventDefault(); onToggleCard(c.id); }} />
+      <input type="checkbox" checked={selectedCards.includes(c.id)} onchange={() => onToggleCard(c.id)} />
       {c.label}
     </label>
   {/each}
   <div class="g-title">监控 Agent</div>
   {#each agents as a (a)}
     <label class="g-item">
-      <input type="checkbox" checked={selectedAgents.includes(a)}
-        onclick={(e) => { e.preventDefault(); onToggleAgent(a); }} />
+      <input type="checkbox" checked={selectedAgents.includes(a)} onchange={() => onToggleAgent(a)} />
       {a}
     </label>
   {/each}
   <div class="g-title">窗口</div>
   <label class="g-item">
-    <input type="checkbox" checked={onTop}
-      onclick={(e) => { e.preventDefault(); onToggleOnTop(); }} />
+    <input type="checkbox" checked={onTop} onchange={onToggleOnTop} />
     窗口置顶
   </label>
   <label class="g-item g-slider">

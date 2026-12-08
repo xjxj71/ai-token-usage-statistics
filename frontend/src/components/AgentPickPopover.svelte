@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { agentColor } from "../theme.svelte.ts";
 
   // 概览状态卡的 agent 勾选弹层：与小组件共享 widget settings.agents。
@@ -10,17 +11,31 @@
     onToggle: (id: string) => void;
   }
   let { agents, selected, onToggle }: Props = $props();
+
+  let rootEl: HTMLDivElement;
+
+  // checkbox DOM 与状态强制对齐（修 stale-checked，同 WidgetSettings）：
+  // 全部取消→agents=[] 回退默认全勾选时计算值 true→true 不变，Svelte 不回写
+  // 被原生点击翻过的 DOM。不能用 onclick preventDefault——Chromium 在 click
+  // 派发前预翻 checked，preventDefault 派发后回滚预翻，真实点击下 DOM 停在
+  // 前一态。保留 onchange 原生翻转 + 状态变化后 tick 强制写回计算值兜底。
+  function syncChecked() {
+    const boxes = rootEl?.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    if (!boxes) return;
+    let i = 0;
+    for (const a of agents) boxes[i++].checked = selected.includes(a);
+  }
+  $effect(() => {
+    void selected;
+    tick().then(syncChecked);
+  });
 </script>
 
-<div class="ap-pop" role="group" aria-label="选择展示的 Agent">
+<div class="ap-pop" bind:this={rootEl} role="group" aria-label="选择展示的 Agent">
   <div class="ap-title">展示的 Agent</div>
   {#each agents as a (a)}
     <label class="ap-item">
-      <!-- preventDefault 抑制原生 checked 翻转：全部取消→agents=[] 回退默认时
-           计算值 true→true 不变，Svelte 不会回写被原生点击翻过的 DOM，
-           勾选态会与服务端语义分歧；改为纯状态驱动 -->
-      <input type="checkbox" checked={selected.includes(a)}
-        onclick={(e) => { e.preventDefault(); onToggle(a); }} />
+      <input type="checkbox" checked={selected.includes(a)} onchange={() => onToggle(a)} />
       <span class="ap-name" style="color:{agentColor(a)}">{a}</span>
     </label>
   {:else}

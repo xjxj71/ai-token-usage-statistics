@@ -134,7 +134,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - **图表卡标题圆角遮挡**：双层 tilt（tile + chart-card）内层 lift -4px + scale 1.015 使标题落入 14px 圆角裁切区；图表卡 padding 15px 17px → 22px，最大位移后仍 ≥14px 安全距离，悬停标题完整无裁切
-- **设置面板 checkbox stale-checked**：全部取消 agent 回退默认全勾选时计算值 true→true 不变，Svelte 不回写被原生点击翻过的 DOM，勾选态与服务端语义分歧；三处 checkbox（cards/agents/onTop）改 onclick preventDefault 纯状态驱动（同 AgentPickPopover）
+- **设置面板/勾选弹层 checkbox stale-checked**：全部取消 agent 回退默认（有数据的全部）时计算值 true→true 不变，Svelte 不回写被原生点击翻过的 DOM，勾选态与服务端语义分歧。保留 onchange 原生翻转 + 状态变化后 tick 把全部 checkbox 强制写回计算值兜底（WidgetSettings 三处 + AgentPickPopover）。**不采用 onclick preventDefault 纯状态驱动**：Chromium 在 click 派发前预翻 checked，preventDefault 会在派发后回滚预翻，真实点击下 DOM 永远停在前一态（合成 click 无原生预翻故不复现，10ms 时间线取证）
 - **echarts 高度棘轮**：chart-body `contain:size` 切断 echarts 内层 div 像素高度对 grid 行内在尺寸的反馈，趋势卡不再被图表撑高破坏高度等式
 
 ### Added
