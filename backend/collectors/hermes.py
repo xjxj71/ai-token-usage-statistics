@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -425,12 +426,16 @@ class HermesCollector(BaseCollector):
 
             # Turn leases are held while a turn executes (including
             # tool-call gaps) and released when it ends; empty when idle.
-            # Missing table / error → None: the monitor then falls back to
-            # the activity gate.
+            # Expired rows left behind by a crashed process must not count
+            # (they would re-create the stuck-running bug); NULL expires_at
+            # means "no expiry" and still counts.  Missing table / error →
+            # None: the monitor then falls back to the activity gate.
             turn_leases: int | None = None
             try:
                 count_rows = await db.execute_fetchall(
-                    "SELECT COUNT(*) FROM session_turn_leases"
+                    "SELECT COUNT(*) FROM session_turn_leases "
+                    "WHERE expires_at IS NULL OR expires_at > ?",
+                    (time.time(),),
                 )
                 turn_leases = int(count_rows[0][0])
             except sqlite3.Error as e:

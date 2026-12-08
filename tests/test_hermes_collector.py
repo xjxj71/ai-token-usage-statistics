@@ -10,6 +10,7 @@ open), and it must stay idempotent:
   state.db, which also heals whatever the hourly rows looked like.
 """
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -31,13 +32,16 @@ def _at(hour: int, minute: int) -> datetime:
     return datetime(2026, 11, 25, hour, minute, tzinfo=UTC)
 
 
-def _write_state_db(path: Path, sessions: list[dict], *, leases: int | None = None) -> None:
+def _write_state_db(
+    path: Path, sessions: list[dict], *, leases: int | list[float | None] | None = None
+) -> None:
     """Build a fixture state.db.
 
     ``last_activity_at`` mirrors the real schema (REAL epoch seconds;
     SQLite still stores non-numeric strings as TEXT, which the bad-value
-    tests rely on).  ``leases``: number of rows in session_turn_leases;
-    None omits the table entirely (older hermes builds).
+    tests rely on).  ``leases``: int → that many fresh rows; list → one row
+    per expires_at value (None = no expiry, defensive); None omits the
+    table entirely (older hermes builds).
     """
     path.unlink(missing_ok=True)          # always rebuild from scratch
     conn = sqlite_connect(path)
@@ -67,12 +71,14 @@ def _write_state_db(path: Path, sessions: list[dict], *, leases: int | None = No
     if leases is not None:
         conn.execute(
             "CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, "
-            "holder TEXT NOT NULL, acquired_at REAL NOT NULL, expires_at REAL NOT NULL)"
+            "holder TEXT NOT NULL, acquired_at REAL NOT NULL, expires_at REAL)"
         )
-        for i in range(leases):
+        now = time.time()
+        expires = [now + 3600.0] * leases if isinstance(leases, int) else leases
+        for i, exp in enumerate(expires):
             conn.execute(
                 "INSERT INTO session_turn_leases VALUES (?, ?, ?, ?)",
-                (f"conv-{i}", "tui", 1_800_000_000.0, 1_800_003_600.0),
+                (f"conv-{i}", "tui", now, exp),
             )
     conn.commit()
     conn.close()
@@ -409,6 +415,44 @@ async def test_missing_leases_table_degrades_to_none(tmp_path):
     assert state["turn_leases"] is None
     assert state["open_session_activity"] == {"s1": _at(10, 20).timestamp()}
     assert _shape(records) == [(H10, 100, 0, 0)]   # collection unaffected
+
+
+@pytest.mark.asyncio
+async def test_expired_leases_not_counted(tmp_path):
+    """崩溃残留的过期租约不计入 → 门控走活动，不重现「恒 running」。"""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    now = time.time()
+    _write_state_db(
+        db_path,
+        [{"id": "s1", "started_at": started, "input": 100,
+          "last_activity": _at(10, 20).timestamp()}],
+        leases=[now - 100, now - 50],      # both expired (crash leftovers)
+    )
+    collector = HermesCollector()
+    _, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["turn_leases"] == 0
+
+
+@pytest.mark.asyncio
+async def test_fresh_and_null_expiry_leases_counted(tmp_path):
+    """新鲜租约计入；NULL expires_at 视为无过期期限仍计数（防御性保留）。"""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    now = time.time()
+    _write_state_db(
+        db_path,
+        [{"id": "s1", "started_at": started, "input": 100,
+          "last_activity": _at(10, 20).timestamp()}],
+        leases=[now + 100, None, now - 100],   # fresh + no-expiry + expired
+    )
+    collector = HermesCollector()
+    _, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["turn_leases"] == 2
 
 
 @pytest.mark.asyncio
