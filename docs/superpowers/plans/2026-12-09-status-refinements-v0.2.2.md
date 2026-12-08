@@ -67,3 +67,39 @@ ruff/pytest/svelte-check/build 全绿 → 浏览器+小组件集成冒烟 → bu
 
 ## 流程
 每 T 一个新子代理实施 → 规格审查 → 质量审查 → 修复闭环；同文件任务串行（T3→T4）；审查结论须附实测证据；合成点击不算 checkbox 验证（v0.2.1 教训）。
+
+## T5 执行状态（2026-12-09 已完成）
+
+### 门禁
+- `pytest tests/ -q`：389 passed（39.17s）
+- `ruff check backend tests`：All checks passed
+- `npm run check`：0 errors 0 warnings；`npm run build` 成功（13.81s）
+
+### 集成冒烟（dev backend 8002 服务 repo frontend/dist，新前端+新后端同体）
+- ① 遮挡：四张 bento 图表卡 + 实时监控两卡 computed `border-radius=0px`（LiveMonitor `.r-chart` 覆盖同归零）；hover（lift -4px / scale 1.015、光斑 opacity 1）标题 dy=0、dx≈15 在卡盒内，静置+hover 均无裁切。趋势分析页四卡保留 radius 12 但 padding 20px 保护（标题 x=20 > 角区 12），不在本条范围且安全
+- ② b-status hover：tilting=true / translateY(-4px) scale(1.015) / 光斑 1 / 边框 rgba(194,87,27,.35) / 阴影 0 8px 24px，与兄弟卡 b-feed 逐项一致
+- ③ 每 agent 一行（11 行竖排），运行中置顶且 rs 降序（合成 codex rs 晚于 zcode → codex 居首，验证"后启动者更上"）
+- ④ `GET /api/agent-status`：zcode state=running、source=exact（活跃时不走 process 兜底），全 agent 带 running_since/completed_at；exact 双向权威矩阵由 389 测试覆盖
+- ⑤ 合成 codex 活动行（仅 dev db，测毕删除归零）：运行中 20→21→22秒 秒级递增；删行后 completed_at=2026-12-08T21:36:44Z、已完成 10→11→12秒；排序 running>completed>idle；阶梯 37秒→1分钟→6分钟 实测
+- 高度等式：趋势卡 591px = 右列三卡 567px + 24px，差 0px（±2px 容差内）
+- 截图（design/prototypes/screenshots/）：v0.2.2-t5-overview-rest / overview-bmid-rest / trend-title-hover / bstatus-hover / status-completed / monitor-rest / monitor-hover
+
+### 小组件冒烟
+- repo data/instance.json 指向 8002（仅 dev data；测毕删除还原），`tray_app --widget` 自起（PID 15428）
+- 行文案/排序与页面一致：codex 运行中·已运行 40→42秒；删合成行后 zcode 置顶、codex 已完成 3→5秒（秒级 tick 生效）
+- 窗口高度自适应：bounds height 520→501（fit_height 生效）
+- 测毕终止 widget 进程树、删除 instance.json、还原 dev app_settings.json
+
+### 发布记录
+- bump commit `9839806`（chore(release): bump installer version to 0.2.2）；main ff-only 合并 3734900→9839806 并 push
+- annotated tag `v0.2.2` → `9839806cc58b8906fe66085adc219ace07df1b1e`，已 push
+- build/build-0.2.2.log：`Successful compile (12.672 sec)` + `installer: ...\AI-Token-Usage-Setup-0.2.2.exe` + `BUILD_EXIT=0`；产物 21,614,277 bytes
+- Release ID **474372436**（https://github.com/xjxj71/ai-token-usage-statistics/releases/tag/v0.2.2），中文 notes；唯一资产 AI-Token-Usage-Setup-0.2.2.exe（asset ID 852431022，size 与本地一致，ASSET_COUNT=1）
+- CI run **48168171070** @9839806：completed **success**
+
+### 安装与偏好校验
+- 安装前记录：cards=[today_tokens,cache_ratio,request_count,agent_top,today_cost]、agents=[zcode,hermes-win]、on_top=true、bounds={x:1569,y:659,width:320,height:348}、opacity=1.0、theme=amber
+- 旧托盘 PID 27928 对 WM_CLOSE 不退出（托盘常驻语义）→ 用户授权下 taskkill /F；静默安装 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS exit 0
+- 静默不自动拉起（skipifsilent）→ 手动起 F:\ai-token-usage\ai-token-usage.exe（新 PID 43832），2s 就绪
+- 安装后六项偏好逐项比对全 PASS（PREFS_ALL_MATCH=True）；/api/agent-status 新字段在位、zcode source=exact；安装版 _internal/pyproject.toml version=0.2.2
+- 用户 temp 存量（32GB）未触碰，另行询问用户
