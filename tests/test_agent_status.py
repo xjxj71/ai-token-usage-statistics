@@ -379,6 +379,13 @@ def test_transition_ttl_from_settings(transitions, monkeypatch):
 
 
 @pytest.mark.unit
+def test_transition_forced_idle_not_proxied(transitions):
+    """WSL 停止等强制 idle：新鲜 last 不得被代理翻成 completed（短路契约）。"""
+    st = transitions
+    assert st._apply_transitions("claude-code", "idle", NOW - 30, NOW) == ("idle", None, None)
+
+
+@pytest.mark.unit
 def test_transition_agents_isolated(transitions):
     st = transitions
     st._apply_transitions("zcode", "running", None, NOW)

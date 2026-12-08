@@ -2,6 +2,8 @@
 
 Stateless derivation (spec §3.3): running / completed / idle from exact
 signals, last-activity timestamps and best-effort process detection.
+v0.2.2：zcode exact 源可用时双向权威（任务结束立即 completed）；跳变表
+维护 running_since / completed_at（completed 展示窗 2h）。
 No collector ingestion semantics are touched — the ZCode running query
 is a separate read-only path.
 """
@@ -10,13 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from backend.collectors.zcode import _source_signature
+from backend.collectors.zcode import _source_signature, running_signal_sync
 from backend.config import settings
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ class AgentStatus:
     state: str  # "running" | "completed" | "idle"
     last_activity: str | None  # ISO8601 UTC
     source: str  # "exact" | "activity" | "process" | "none"
+    running_since: float | None = None  # epoch s；running 首次检测时刻（持续期间不变）
+    completed_at: float | None = None  # epoch s；运行→非运行跳变时刻（或 last 代理）
 
     def to_dict(self) -> dict:
         return {
@@ -38,6 +41,8 @@ class AgentStatus:
             "state": self.state,
             "last_activity": self.last_activity,
             "source": self.source,
+            "running_since": _iso(self.running_since),
+            "completed_at": _iso(self.completed_at),
         }
 
 
@@ -48,12 +53,18 @@ def derive_state(
     exact_running: bool,
     process_alive: bool,
     wsl_ok: bool,
+    exact_authoritative: bool = False,
 ) -> tuple[str, str]:
     """Return (state, source). No I/O or side effects; thresholds read from settings.
 
     ``wsl_ok`` contract: callers must always pass ``wsl_ok=True`` for
     Windows-native agents; the short-circuit to idle is only for agents
     whose data lives inside the WSL distro (see WSL_AGENTS).
+
+    ``exact_authoritative``（v0.2.2 ④）：exact 源可用时双向权威 —— True 且
+    exact_running=False 时跳过 activity/process 的 running 分支（进程活着 ≠
+    任务在跑），任务结束立即 completed；completed TTL 分支保留。默认 False
+    保持旧行为（其余 agent / exact 源不可用降级）。
     """
     if not wsl_ok:
         return "idle", "none"
@@ -62,13 +73,64 @@ def derive_state(
     if last_activity is None:
         return "idle", "none"
     age = now - last_activity
-    if age <= settings.status_active_window_seconds:
-        return "running", "activity"
-    if process_alive and age <= settings.status_process_window_seconds:
-        return "running", "process"
+    if not exact_authoritative:
+        if age <= settings.status_active_window_seconds:
+            return "running", "activity"
+        if process_alive and age <= settings.status_process_window_seconds:
+            return "running", "process"
     if age <= settings.status_completed_ttl_seconds:
         return "completed", "activity"
     return "idle", "none"
+
+
+# ── 跳变表：running_since / completed_at（v0.2.2 ⑤）─────────
+
+# name → {"state": str, "rs": float|None, "ca": float|None}
+_transitions: dict[str, dict] = {}
+
+
+def _apply_transitions(
+    name: str, derived_state: str, last: float | None, now: float
+) -> tuple[str, float | None, float | None]:
+    """由 derive_state 结果维护跳变语义，返回 (state, running_since, completed_at)。
+
+    running：rs 延续（prev 也是 running）否则 now；ca=None。
+    非 running：prev running → ca=now（跳变时刻）；prev completed 且未超 TTL
+    → 延续 ca；否则 derive 为 completed 且 last≤TTL → last 代理（重启无历史）；
+    否则 ca=None。display = ca 未超 TTL ? completed : idle。
+    last 代理仅限 derive=completed：WSL 停止等强制 idle 不得被代理翻成
+    completed（保持 WSL 短路契约）。
+
+    纯同步块无 await → 事件循环内原子，REST/loop 并发无需锁；重复检测同一
+    跳变幂等（prev.state 已更新，走延续分支，ca 不漂移）。
+    """
+    prev = _transitions.get(name)
+    ttl = settings.status_completed_ttl_seconds
+    if derived_state == "running":
+        rs = (
+            prev["rs"]
+            if prev is not None and prev["state"] == "running" and prev["rs"] is not None
+            else now
+        )
+        state, ca = "running", None
+    else:
+        rs = None
+        if prev is not None and prev["state"] == "running":
+            ca = now  # 运行→非运行跳变：completed 计时起点
+        elif (
+            prev is not None
+            and prev["state"] == "completed"
+            and prev["ca"] is not None
+            and now - prev["ca"] <= ttl
+        ):
+            ca = prev["ca"]
+        elif derived_state == "completed" and last is not None and now - last <= ttl:
+            ca = last  # 重启无历史：last_activity 代理（强制 idle 不适用）
+        else:
+            ca = None
+        state = "completed" if ca is not None and now - ca <= ttl else "idle"
+    _transitions[name] = {"state": state, "rs": rs, "ca": ca}
+    return state, rs, ca
 
 
 def _iso(ts: float | None) -> str | None:
@@ -108,49 +170,23 @@ PROCESS_PATTERNS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _zcode_running_sync(db_path: str) -> bool | None:
-    """Snapshot the live ZCode db; True if any request is in flight.
-
-    None = source unavailable (degrade to activity signals). Read-only:
-    never touches the collector watermark or ingestion filter.
-    """
-    from backend.collectors.sqlite_utils import copy_sqlite_with_wal, remove_sqlite_temp
-
-    src = Path(db_path)
-    if not src.exists():
-        return None
-    tmp = copy_sqlite_with_wal(src)
-    if tmp is None:
-        return None
-    try:
-        conn = sqlite3.connect(tmp)
-        try:
-            row = conn.execute(
-                "SELECT 1 FROM model_usage "
-                "WHERE status='running' AND completed_at IS NULL LIMIT 1"
-            ).fetchone()
-            return row is not None
-        finally:
-            conn.close()
-    except sqlite3.Error as e:
-        logger.warning("agent-status: ZCode running query failed: %s", e)
-        return None
-    finally:
-        remove_sqlite_temp(tmp)
-
-
 # (signature, running) cache — skip the db copy when the source is unchanged.
 _zcode_cache: dict = {"sig": None, "running": False}
 
 
-async def _zcode_exact() -> bool:
+async def _zcode_exact() -> bool | None:
+    """三路运行信号（collectors.zcode.running_signal_sync），带签名快路径。
+
+    None = 源不可用（缺库/拷贝失败/sqlite 错误）：不更新缓存，下轮重试；
+    调用方降级回 activity/process 旧路径（authoritative=False）。
+    """
     src = Path(settings.zcode_db_path)
     sig = await asyncio.to_thread(_source_signature, src)
     if sig is not None and sig == _zcode_cache["sig"]:
         return _zcode_cache["running"]
-    running = await asyncio.to_thread(_zcode_running_sync, str(src))
+    running = await asyncio.to_thread(running_signal_sync, str(src))
     if running is None:
-        return False  # 降级：不更新缓存，下轮重试
+        return None
     _zcode_cache.update(sig=sig, running=running)
     return running
 
@@ -249,7 +285,7 @@ async def compute_status() -> list[AgentStatus]:
     now = time.time()
     db_activity = await _db_last_activity()
     wsl_ok = await asyncio.to_thread(settings.is_wsl_running)
-    zcode_running = await _zcode_exact()
+    zcode_exact = await _zcode_exact()
     processes = await asyncio.to_thread(_scan_processes_sync)
 
     hints: dict[str, float] = {}
@@ -266,20 +302,27 @@ async def compute_status() -> list[AgentStatus]:
         if hint is not None and (last is None or hint > last):
             last = hint
         if name == "zcode":
-            exact = zcode_running
+            # db 可用时 exact 双向权威；None（源不可用）降级旧路径
+            exact = zcode_exact
+            authoritative = exact is not None
+            exact_running = bool(exact)
         elif name in ("hermes", "hermes-win"):
-            exact = await asyncio.to_thread(_hermes_exact_sync, name)
+            exact_running = await asyncio.to_thread(_hermes_exact_sync, name)
+            authoritative = False
         else:
-            exact = False
+            exact_running = False
+            authoritative = False
         is_wsl_agent = name in WSL_AGENTS
         state, source = derive_state(
             now,
             last,
-            exact_running=exact,
+            exact_running=exact_running,
             process_alive=(not is_wsl_agent) and name in processes,
             wsl_ok=(wsl_ok if is_wsl_agent else True),
+            exact_authoritative=authoritative,
         )
-        out.append(AgentStatus(name, state, _iso(last), source))
+        state, rs, ca = _apply_transitions(name, state, last, now)
+        out.append(AgentStatus(name, state, _iso(last), source, running_since=rs, completed_at=ca))
     return out
 
 

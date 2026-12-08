@@ -214,15 +214,13 @@ def running_signal_sync(db_path: str | Path) -> bool | None:
             ).fetchone():
                 return True
             # c. 运行中工具 part
-            if conn.execute(
+            return conn.execute(
                 "SELECT 1 FROM part "
                 f"WHERE session_id IN ({_FRESH_SESSIONS_SQL}) "
                 "AND json_extract(data,'$.type')='tool' "
                 "AND json_extract(data,'$.state.status') IN ('pending','running') LIMIT 1",
                 (session_cutoff,),
-            ).fetchone():
-                return True
-            return False
+            ).fetchone() is not None
         finally:
             conn.close()
     except sqlite3.Error as e:
