@@ -26,8 +26,8 @@ def test_process_alive_extends_window():
 
 @pytest.mark.unit
 def test_completed_then_idle():
-    assert derive_state(NOW, NOW - 1700, exact_running=False, process_alive=False, wsl_ok=True) == ("completed", "activity")
-    assert derive_state(NOW, NOW - 1900, exact_running=False, process_alive=False, wsl_ok=True) == ("idle", "none")
+    assert derive_state(NOW, NOW - 7100, exact_running=False, process_alive=False, wsl_ok=True) == ("completed", "activity")
+    assert derive_state(NOW, NOW - 7300, exact_running=False, process_alive=False, wsl_ok=True) == ("idle", "none")
 
 
 @pytest.mark.unit
@@ -52,8 +52,61 @@ def test_exact_boundaries():
     assert derive_state(NOW, NOW - 90, exact_running=False, process_alive=False, wsl_ok=True) == ("running", "activity")
     assert derive_state(NOW, NOW - 600, exact_running=False, process_alive=True, wsl_ok=True) == ("running", "process")
     assert derive_state(NOW, NOW - 600, exact_running=False, process_alive=False, wsl_ok=True) == ("completed", "activity")
-    assert derive_state(NOW, NOW - 1800, exact_running=False, process_alive=False, wsl_ok=True) == ("completed", "activity")
-    assert derive_state(NOW, NOW - 1801, exact_running=False, process_alive=False, wsl_ok=True) == ("idle", "none")
+    assert derive_state(NOW, NOW - 7200, exact_running=False, process_alive=False, wsl_ok=True) == ("completed", "activity")
+    assert derive_state(NOW, NOW - 7201, exact_running=False, process_alive=False, wsl_ok=True) == ("idle", "none")
+
+
+# ── exact 双向权威矩阵（v0.2.2 ④：db 可用时 False 即否决 activity/process）──
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("age", "process_alive", "expected"),
+    [
+        (30, False, ("completed", "activity")),  # 新鲜活动不再声称 running
+        (30, True, ("completed", "activity")),
+        (300, True, ("completed", "activity")),  # 进程兜底窗同样被否决
+        (900, True, ("completed", "activity")),
+        (7200, False, ("completed", "activity")),  # completed TTL 分支保留
+        (7201, False, ("idle", "none")),
+    ],
+)
+def test_authoritative_denies_activity_and_process_running(age, process_alive, expected):
+    assert derive_state(
+        NOW, NOW - age, exact_running=False, process_alive=process_alive,
+        wsl_ok=True, exact_authoritative=True,
+    ) == expected
+
+
+@pytest.mark.unit
+def test_authoritative_exact_running_still_wins():
+    assert derive_state(
+        NOW, None, exact_running=True, process_alive=False,
+        wsl_ok=True, exact_authoritative=True,
+    ) == ("running", "exact")
+
+
+@pytest.mark.unit
+def test_authoritative_wsl_stopped_still_idle():
+    assert derive_state(
+        NOW, NOW - 5, exact_running=True, process_alive=True,
+        wsl_ok=False, exact_authoritative=True,
+    ) == ("idle", "none")
+
+
+@pytest.mark.unit
+def test_authoritative_no_data_idle():
+    assert derive_state(
+        NOW, None, exact_running=False, process_alive=True,
+        wsl_ok=True, exact_authoritative=True,
+    ) == ("idle", "none")
+
+
+@pytest.mark.unit
+def test_non_authoritative_default_keeps_old_behavior():
+    """默认 False（其余 agent / db 不可用降级）：activity/process 照旧声称 running。"""
+    assert derive_state(NOW, NOW - 30, exact_running=False, process_alive=False, wsl_ok=True) == ("running", "activity")
+    assert derive_state(NOW, NOW - 300, exact_running=False, process_alive=True, wsl_ok=True) == ("running", "process")
 
 
 @pytest.mark.unit
@@ -75,32 +128,284 @@ def test_parse_ts_none_and_bad():
 # ── Signal sources ──────────────────────────────────────────
 
 
-@pytest.mark.unit
-def test_zcode_running_query(tmp_path):
+# ── running_signal_sync 合成库六例（v0.2.2 ④：三路信号 + 新鲜度门控）──
+
+NOW_MS = int(NOW * 1000)
+
+
+def _make_zcode_db(path, *, sessions=(), messages=(), parts=(), model_rows=()):
+    """最小合成库：session/message/part/model_usage（列参考真实 schema）。"""
+    import json
     import sqlite3
 
-    from backend.monitor.agent_status import _zcode_running_sync
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER)")
+    conn.execute(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_created INTEGER, data TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_updated INTEGER, data TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE model_usage (id INTEGER, status TEXT, "
+        "started_at INTEGER, completed_at INTEGER)"
+    )
+    conn.executemany("INSERT INTO session VALUES (?, ?)", sessions)
+    conn.executemany(
+        "INSERT INTO message VALUES (?, ?, ?, ?)",
+        [(mid, sid, NOW_MS, json.dumps(data)) for mid, sid, data in messages],
+    )
+    conn.executemany(
+        "INSERT INTO part VALUES (?, ?, ?, ?)",
+        [(pid, sid, NOW_MS, json.dumps(data)) for pid, sid, data in parts],
+    )
+    conn.executemany("INSERT INTO model_usage VALUES (?, ?, ?, ?)", model_rows)
+    conn.commit()
+    conn.close()
 
+
+@pytest.fixture
+def zcode_signal(tmp_path, monkeypatch):
+    """冻结时钟 + 合成库工厂，返回 (db_path, running_signal_sync)。"""
+    from backend.collectors import zcode
+
+    monkeypatch.setattr(zcode.time, "time", lambda: NOW)
     db = tmp_path / "db.sqlite"
-    conn = sqlite3.connect(str(db))
-    conn.execute("CREATE TABLE model_usage (id INTEGER, status TEXT, completed_at INTEGER)")
-    conn.execute("INSERT INTO model_usage VALUES (1, 'running', NULL)")
-    conn.commit()
-    conn.close()
-    assert _zcode_running_sync(str(db)) is True
 
-    conn = sqlite3.connect(str(db))
-    conn.execute("UPDATE model_usage SET status='completed', completed_at=1")
-    conn.commit()
-    conn.close()
-    assert _zcode_running_sync(str(db)) is False
+    def build(**kwargs):
+        _make_zcode_db(db, **kwargs)
+        return str(db)
+
+    return build, zcode.running_signal_sync
 
 
 @pytest.mark.unit
-def test_zcode_missing_db_degrades(tmp_path):
-    from backend.monitor.agent_status import _zcode_running_sync
+def test_signal_inflight_model_request(zcode_signal):
+    """a. 请求在途：status='running' 且 completed_at NULL 且 started_at 新鲜。"""
+    build, sync = zcode_signal
+    path = build(model_rows=[(1, "running", NOW_MS - 5000, None)])
+    assert sync(path) is True
 
-    assert _zcode_running_sync(str(tmp_path / "nope.sqlite")) is None
+
+@pytest.mark.unit
+def test_signal_unfinished_assistant_message(zcode_signal):
+    """b. 新鲜 session 内未完结 assistant 消息（step 在途/续跑）。"""
+    build, sync = zcode_signal
+    path = build(
+        sessions=[("s1", NOW_MS - 30_000)],
+        messages=[("m1", "s1", {"role": "assistant", "time": {"created": NOW_MS}})],
+    )
+    assert sync(path) is True
+    # 已完结（time.completed 存在）→ 不算
+    path = build(
+        sessions=[("s1", NOW_MS - 30_000)],
+        messages=[("m1", "s1", {"role": "assistant", "time": {"completed": NOW_MS}})],
+    )
+    assert sync(path) is False
+
+
+@pytest.mark.unit
+def test_signal_running_tool_part(zcode_signal):
+    """c. 新鲜 session 内 pending/running 工具 part（覆盖长工具间隙）。"""
+    build, sync = zcode_signal
+    for status in ("pending", "running"):
+        path = build(
+            sessions=[("s1", NOW_MS - 30_000)],
+            parts=[("p1", "s1", {"type": "tool", "state": {"status": status}})],
+        )
+        assert sync(path) is True
+    # 终态工具 part / 非 tool part → 不算
+    path = build(
+        sessions=[("s1", NOW_MS - 30_000)],
+        parts=[
+            ("p1", "s1", {"type": "tool", "state": {"status": "completed"}}),
+            ("p2", "s1", {"type": "text", "state": {"status": "running"}}),
+        ],
+    )
+    assert sync(path) is False
+
+
+@pytest.mark.unit
+def test_signal_stale_session_residue_excluded(zcode_signal):
+    """崩溃残留 fail-closed：19.7 天前中断会话的未完结消息/running part 不算。"""
+    build, sync = zcode_signal
+    stale = NOW_MS - 1_700_000_000  # ≈19.7 天
+    path = build(
+        sessions=[("s1", stale)],
+        messages=[("m1", "s1", {"role": "assistant", "time": {"created": stale}})],
+        parts=[("p1", "s1", {"type": "tool", "state": {"status": "running"}})],
+    )
+    assert sync(path) is False
+
+
+@pytest.mark.unit
+def test_signal_stale_model_row_excluded(zcode_signal):
+    """a 路新鲜度门控：started_at 超 1800s 的 stuck running 行不算（边界严格 >）。"""
+    build, sync = zcode_signal
+    path = build(model_rows=[(1, "running", NOW_MS - 1800_000, None)])
+    assert sync(path) is False
+    path = build(model_rows=[(1, "running", NOW_MS - 1799_999, None)])
+    assert sync(path) is True
+    # 终态行（cancelled/error/completed）不算
+    path = build(model_rows=[
+        (1, "cancelled", NOW_MS - 5000, NOW_MS - 4000),
+        (2, "error", NOW_MS - 5000, NOW_MS - 4000),
+        (3, "completed", NOW_MS - 5000, NOW_MS - 4000),
+    ])
+    assert sync(path) is False
+
+
+@pytest.mark.unit
+def test_signal_missing_db_returns_none(zcode_signal, tmp_path):
+    """缺库 → None（源不可用，调用方降级旧路径）。"""
+    _, sync = zcode_signal
+    assert sync(str(tmp_path / "nope.sqlite")) is None
+
+
+@pytest.mark.unit
+def test_signal_empty_db_returns_false(zcode_signal):
+    build, sync = zcode_signal
+    assert sync(build()) is False
+
+
+@pytest.mark.unit
+def test_signal_corrupt_db_returns_none(zcode_signal, tmp_path):
+    """sqlite 错误 → None，不抛异常。"""
+    _, sync = zcode_signal
+    bad = tmp_path / "bad.sqlite"
+    bad.write_bytes(b"this is not a sqlite database")
+    assert sync(str(bad)) is None
+
+
+@pytest.mark.unit
+def test_signal_session_window_from_settings(zcode_signal, monkeypatch):
+    """b/c 门控窗读 settings.status_process_window_seconds。"""
+    build, sync = zcode_signal
+    path = build(
+        sessions=[("s1", NOW_MS - 30_000)],
+        parts=[("p1", "s1", {"type": "tool", "state": {"status": "running"}})],
+    )
+    monkeypatch.setattr(settings, "status_process_window_seconds", 10)
+    assert sync(path) is False
+
+
+# ── 跳变表 _apply_transitions（running_since / completed_at 语义）──
+
+
+@pytest.fixture
+def transitions(monkeypatch):
+    from backend.monitor import agent_status
+
+    monkeypatch.setattr(agent_status, "_transitions", {})
+    return agent_status
+
+
+@pytest.mark.unit
+def test_transition_running_rs_set_then_continues(transitions):
+    st = transitions
+    assert st._apply_transitions("zcode", "running", None, NOW) == ("running", NOW, None)
+    # 持续 running：rs 延续首次检测时刻，不随轮询漂移
+    assert st._apply_transitions("zcode", "running", None, NOW + 10) == ("running", NOW, None)
+
+
+@pytest.mark.unit
+def test_transition_running_to_completed_ca_now(transitions):
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW)
+    # 运行→非运行跳变：ca=跳变时刻（即使 derive 给的是 idle）
+    assert st._apply_transitions("zcode", "idle", None, NOW + 5) == ("completed", None, NOW + 5)
+
+
+@pytest.mark.unit
+def test_transition_completed_ca_continues_within_ttl(transitions):
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW)
+    st._apply_transitions("zcode", "completed", NOW, NOW + 5)
+    # completed 期间 ca 延续；7200 边界含等号
+    assert st._apply_transitions("zcode", "completed", NOW, NOW + 7200) == ("completed", None, NOW + 5)
+    # 超 TTL 且 last 也超窗 → idle、ca 清空
+    assert st._apply_transitions("zcode", "idle", None, NOW + 7206) == ("idle", None, None)
+
+
+@pytest.mark.unit
+def test_transition_restart_last_activity_proxy(transitions):
+    """重启无历史：last_activity 作 completed_at 代理；超 TTL 则 idle。"""
+    st = transitions
+    assert st._apply_transitions("zcode", "completed", NOW - 100, NOW) == ("completed", None, NOW - 100)
+    assert st._apply_transitions("codex", "completed", NOW - 7200, NOW) == ("completed", None, NOW - 7200)
+    assert st._apply_transitions("qoder", "completed", NOW - 7201, NOW) == ("idle", None, None)
+    assert st._apply_transitions("qoder", "idle", None, NOW) == ("idle", None, None)
+
+
+@pytest.mark.unit
+def test_transition_completed_to_running_clears_ca(transitions):
+    st = transitions
+    st._apply_transitions("zcode", "completed", NOW - 100, NOW)
+    # 再次运行：ca 清空，rs 重置为本次检测时刻（prev 非 running）
+    assert st._apply_transitions("zcode", "running", NOW, NOW + 10) == ("running", NOW + 10, None)
+
+
+@pytest.mark.unit
+def test_transition_rs_reset_after_full_idle(transitions):
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW)
+    st._apply_transitions("zcode", "idle", None, NOW + 5)  # → completed ca=NOW+5
+    st._apply_transitions("zcode", "idle", None, NOW + 7206)  # → idle
+    assert st._apply_transitions("zcode", "running", None, NOW + 7300) == ("running", NOW + 7300, None)
+
+
+@pytest.mark.unit
+def test_transition_same_jump_idempotent(transitions):
+    """REST/loop 并发重复检测同一跳变：ca 不漂移（幂等）。"""
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW)
+    first = st._apply_transitions("zcode", "completed", NOW, NOW + 5)
+    second = st._apply_transitions("zcode", "completed", NOW, NOW + 5)
+    assert first == second == ("completed", None, NOW + 5)
+
+
+@pytest.mark.unit
+def test_transition_ttl_from_settings(transitions, monkeypatch):
+    st = transitions
+    monkeypatch.setattr(settings, "status_completed_ttl_seconds", 10)
+    st._apply_transitions("zcode", "running", None, NOW)
+    st._apply_transitions("zcode", "idle", None, NOW + 5)  # ca=NOW+5
+    assert st._apply_transitions("zcode", "idle", None, NOW + 15) == ("completed", None, NOW + 5)
+    assert st._apply_transitions("zcode", "idle", None, NOW + 16) == ("idle", None, None)
+
+
+@pytest.mark.unit
+def test_transition_agents_isolated(transitions):
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW)
+    assert st._apply_transitions("codex", "idle", None, NOW) == ("idle", None, None)
+    assert st._apply_transitions("zcode", "running", None, NOW + 10) == ("running", NOW, None)
+
+
+# ── AgentStatus.to_dict 形状 ────────────────────────────────
+
+
+@pytest.mark.unit
+def test_agent_status_to_dict_shape():
+    from backend.monitor.agent_status import AgentStatus, _iso
+
+    s = AgentStatus("zcode", "running", _iso(NOW), "exact", running_since=NOW, completed_at=None)
+    assert s.to_dict() == {
+        "agent": "zcode",
+        "state": "running",
+        "last_activity": _iso(NOW),
+        "source": "exact",
+        "running_since": _iso(NOW),
+        "completed_at": None,
+    }
+    # 默认值：两字段缺省 None → null
+    d = AgentStatus("codex", "idle", None, "none").to_dict()
+    assert d["running_since"] is None
+    assert d["completed_at"] is None
+    d = AgentStatus("zcode", "completed", _iso(NOW), "activity", completed_at=NOW).to_dict()
+    assert d["completed_at"] == _iso(NOW)
 
 
 @pytest.mark.unit
@@ -389,7 +694,7 @@ async def test_zcode_exact_cache_branches(monkeypatch):
         return query_box["value"]
 
     monkeypatch.setattr(agent_status, "_source_signature", fake_sig)
-    monkeypatch.setattr(agent_status, "_zcode_running_sync", fake_query)
+    monkeypatch.setattr(agent_status, "running_signal_sync", fake_query)
 
     def reset_cache():
         monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
@@ -400,11 +705,11 @@ async def test_zcode_exact_cache_branches(monkeypatch):
     assert await agent_status._zcode_exact() is True
     assert calls["query"] == 0
 
-    # ② Query unavailable (None): degrade to False, cache stays untouched.
+    # ② Query unavailable (None): propagate None, cache stays untouched.
     reset_cache()
     calls.update(sig=0, query=0)
     query_box["value"] = None
-    assert await agent_status._zcode_exact() is False
+    assert await agent_status._zcode_exact() is None
     assert calls["query"] == 1
     assert agent_status._zcode_cache == {"sig": None, "running": False}
 
@@ -484,11 +789,13 @@ def quiet_signals(monkeypatch, tmp_path):
     from backend.monitor import agent_status
 
     async def _no_zcode():
-        return False
+        # None = 源不可用 → 降级旧 activity/process 路径（保持本组测试原语义）
+        return None
 
     monkeypatch.setattr(settings, "collector_state_path", tmp_path / "state.json")
     monkeypatch.setattr(agent_status, "_zcode_exact", _no_zcode)
     monkeypatch.setattr(agent_status, "_zcode_cache", {"sig": None, "running": False})
+    monkeypatch.setattr(agent_status, "_transitions", {})
     monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: set())
     monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: True)
     monkeypatch.setattr(ClaudeCodeCollector, "last_activity_hint", lambda self: None)
@@ -515,6 +822,46 @@ async def test_agent_status_api(client, quiet_signals):
     assert agents["zcode"]["state"] == "running"
     assert agents["codex"]["state"] == "idle"
     assert agents["zcode"]["last_activity"] is not None
+
+
+@pytest.mark.integration
+async def test_compute_status_zcode_authoritative(client, quiet_signals, monkeypatch):
+    """④ 核心修复端到端：db 可用时 exact 双向权威。
+
+    running（rs 落位）→ exact False + 新鲜活动 + 进程活着 → 立即 completed
+    （ca=跳变时刻），不再走 activity/process 的 90s/600s 尾巴。
+    """
+    from datetime import UTC, datetime
+
+    from backend.db import database as db_module
+    from backend.db.models import TokenRecord, insert_records
+    from backend.monitor import agent_status
+
+    db = await db_module.get_db()
+    recent = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    await insert_records(db, [TokenRecord(timestamp=recent, agent="zcode", model="m")])
+    monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: {"zcode"})
+
+    async def _exact_true():
+        return True
+
+    monkeypatch.setattr(agent_status, "_zcode_exact", _exact_true)
+    r = await client.get("/api/agent-status")
+    z = {a["agent"]: a for a in r.json()["agents"]}["zcode"]
+    assert z["state"] == "running"
+    assert z["source"] == "exact"
+    assert z["running_since"] is not None
+    assert z["completed_at"] is None
+
+    async def _exact_false():
+        return False
+
+    monkeypatch.setattr(agent_status, "_zcode_exact", _exact_false)
+    r = await client.get("/api/agent-status")
+    z = {a["agent"]: a for a in r.json()["agents"]}["zcode"]
+    assert z["state"] == "completed"  # 活动新鲜 + 进程活着也不得 running
+    assert z["running_since"] is None
+    assert z["completed_at"] is not None
 
 
 @pytest.mark.unit
