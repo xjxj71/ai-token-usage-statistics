@@ -47,6 +47,7 @@
 
 ### 任务 S4：bump 0.2.1 + 构建 + 重装实测 + 发布
 
+- **前置修复（S1 审查遗留，必做）**：WidgetSettings.svelte:33/40/46 三处 checkbox 的 stale-checked 回退隐患——改 AgentPickPopover 同款 `onclick preventDefault` 纯状态驱动（全取消回退默认时计算值 true→true，Svelte 不回写被原生翻过的 DOM）；check/build 验证
 - pyproject 0.2.0→0.2.1 + CHANGELOG；构建（Successful compile/0 ERROR）；重装（授权流程）；实测：①布局高度等式+勾选共享+滚动 ②窗口随内容+焦点不抢+重启恢复 ③悬停截图无遮挡 ④性能前后帧数据对比+视觉等价截图；回归抽查（透明度/置顶/任务栏/hermes/主题）；发布由控制者执行（合并 main/tag v0.2.1/Release）
 
 ## 自检
