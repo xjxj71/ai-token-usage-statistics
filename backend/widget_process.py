@@ -113,6 +113,25 @@ class _BoundsSaver:
             logger.debug("widget bounds save failed", exc_info=True)
 
 
+def _restore_size(window, width: int, height: int) -> None:
+    """shown handler: re-apply the restored size to cancel the frameless shrink.
+
+    pywebview 6.2.1 winforms applies create_window's width/height to Form.Size
+    (outer) while the default sizing border is still active, then frameless
+    switches to FormBorderStyle.None — WinForms preserves the client area, so
+    the window ends up smaller by the transient border metrics (−16,−39 at
+    96 DPI). The width/height getters read that shrunken Size, so saving and
+    restoring it verbatim shrinks the window on every cold start. Re-applying
+    the size after shown (border already None) makes Size == requested, so the
+    save/restore round-trip is an exact fixed point — no per-machine delta
+    bookkeeping, and MinimumSize still clamps at min_size.
+    """
+    try:
+        window.resize(width, height)
+    except Exception:
+        logger.debug("widget size restore failed", exc_info=True)
+
+
 def _default_xy(width: int, height: int) -> tuple[int, int]:
     """Bottom-right of the primary work area, 16px margin."""
     from ctypes import wintypes
@@ -187,6 +206,7 @@ def run_widget() -> int:
         window.events.moved += saver.schedule
         window.events.resized += saver.schedule
         window.events.closing += saver.flush
+        window.events.shown += lambda *args: _restore_size(window, width, height)
         webview.start()
         return 0
     except Exception as e:

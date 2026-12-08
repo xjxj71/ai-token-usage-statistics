@@ -105,3 +105,75 @@ def test_default_xy(monkeypatch):
     monkeypatch.setattr(wp.ctypes, "windll", fake)
     # 工作区右下角，16px 边距
     assert wp._default_xy(320, 480) == (1920 - 320 - 16, 1040 - 480 - 16)
+
+
+class WinFormsLikeWindow:
+    """模型化 pywebview 6.2.1 winforms 后端的尺寸语义（源码确认）。
+
+    create_window 把 width/height 写入 Form.Size（outer），此时默认 Sizable
+    边框仍在；frameless 随后切到 FormBorderStyle.None，WinForms 保留客户区
+    → 最终 Size 缩掉一个非客户区。width/height getter 读的就是这个 Size。
+    resize() 在 shown 后调用（边框已 None），直接设定 Size。
+    """
+
+    NC_W, NC_H = 16, 39  # 96 DPI 下 Sizable 边框的非客户区（实测 −16,−39）
+    MIN = (280, 240)
+
+    def __init__(self, width, height, x=100, y=80):
+        self.x = x
+        self.y = y
+        self.resize_calls = []
+        outer = (max(width, self.MIN[0]), max(height, self.MIN[1]))
+        client = (outer[0] - self.NC_W, outer[1] - self.NC_H)
+        self._size = (max(client[0], self.MIN[0]), max(client[1], self.MIN[1]))
+
+    @property
+    def width(self):
+        return self._size[0]
+
+    @property
+    def height(self):
+        return self._size[1]
+
+    def resize(self, width, height):
+        self.resize_calls.append((width, height))
+        self._size = (max(width, self.MIN[0]), max(height, self.MIN[1]))
+
+
+@pytest.mark.unit
+def test_cold_start_size_roundtrip_stable(monkeypatch):
+    """连续两轮冷启动 + closing 落盘：尺寸不得逐轮缩水（安装版 12b 实测缺陷）。"""
+    puts = []
+    monkeypatch.setattr(
+        wp, "_http_json",
+        lambda url, method="GET", payload=None: puts.append(payload) or {},
+    )
+    saved = {"x": 100, "y": 80, "width": 320, "height": 480}
+    for _ in range(2):
+        win = WinFormsLikeWindow(saved["width"], saved["height"])
+        # frameless 转换后确实缩了一个非客户区（平台语义，修复的前提）
+        assert (win.width, win.height) == (304, 441)
+        wp._restore_size(win, saved["width"], saved["height"])  # shown handler
+        assert win.resize_calls == [(saved["width"], saved["height"])]
+        assert (win.width, win.height) == (saved["width"], saved["height"])
+        saver = wp._BoundsSaver(win, "http://127.0.0.1:8002")
+        saver.flush()  # closing
+        saved = puts[-1]["bounds"]
+    assert (saved["width"], saved["height"]) == (320, 480)
+    assert (saved["x"], saved["y"]) == (100, 80)
+
+
+@pytest.mark.unit
+def test_restore_size_respects_minimum():
+    win = WinFormsLikeWindow(320, 480)
+    wp._restore_size(win, 200, 100)  # 低于 min_size → 平台 MinimumSize 夹取
+    assert (win.width, win.height) == (280, 240)
+
+
+@pytest.mark.unit
+def test_restore_size_tolerates_failure():
+    class BrokenWindow:
+        def resize(self, width, height):
+            raise RuntimeError("window already destroyed")
+
+    wp._restore_size(BrokenWindow(), 320, 480)  # 不得抛进事件线程
