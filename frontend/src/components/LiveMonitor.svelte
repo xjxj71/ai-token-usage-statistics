@@ -204,7 +204,10 @@
   .r-sub { font-size: 10px; color: var(--text-2); margin-top: 5px; }
   .r-bar { height: 6px; border-radius: 99px; background: rgba(var(--border-rgb), .5); overflow: hidden; margin-top: 10px; }
   .r-fill { height: 100%; border-radius: 99px; background: var(--green); transition: width 1s cubic-bezier(.4, 0, .2, 1); }
-  .r-chart :global(.chart-card) { background: transparent; border: 0; padding: 0; }
+  /* 同 BentoOverview 真因（v0.2.2 ①）：组件 scoped .chart-card 自带 12px 圆角，
+     叠加 app.css overflow:hidden 会裁切位于 (0,0) 的标题；内层圆角归零后
+     裁切变回完整矩形，外观圆角由外层 .r-card 14px 负责 */
+  .r-chart :global(.chart-card) { background: transparent; border: 0; padding: 0; border-radius: 0; }
   .r-chart :global(.chart-title) { font-size: 11px; margin-bottom: 6px; }
   .r-chart :global(.chart-body) { height: 240px !important; }
 
