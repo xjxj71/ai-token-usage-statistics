@@ -133,6 +133,8 @@
         <path d={sparkPath.line} fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round"/>
       </svg>
     {/if}
+    <!-- 旋转光束边框：静态遮罩 + transform 旋转（compositor-only，v0.2.1 ④） -->
+    <div class="beam-mask" aria-hidden="true"><div class="beam-spin"></div></div>
   </div>
 
   <!-- 总费用 -->
@@ -287,27 +289,34 @@
   .b-right > .tile:nth-child(3) { animation-delay: 500ms; }
   @keyframes tile-in { from { opacity: 0; transform: translateY(18px) scale(.97); } }
 
-  /* hero 旋转光束边框 */
-  @property --beam {
-    syntax: '<angle>';
-    initial-value: 0deg;
-    inherits: false;
-  }
-  .b-hero::after {
-    content: '';
+  /* hero 旋转光束边框（compositor-only，v0.2.1 ④）：
+     原 ::after 用 @property --beam 动画 conic 角度 → 每帧重绘 masked border。
+     改为静态遮罩 .beam-mask（保留原 inset/radius/padding/双层 mask exclude）
+     + 内层 .beam-spin 以 transform 旋转。conic 中心 = hero 中心（inset:-50%
+     使 200%×200% 层几何中心重合），旋转光束形态/周期/颜色逐帧一致，零重绘。 */
+  .beam-mask {
     position: absolute;
     inset: 0;
     border-radius: inherit;
     padding: 1.5px;
-    background: conic-gradient(from var(--beam), transparent 0%, rgba(var(--primary-rgb), .9) 10%, transparent 22%);
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     -webkit-mask-composite: xor;
     mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     mask-composite: exclude;
     pointer-events: none;
-    animation: beam-spin 5s linear infinite;
+    overflow: hidden;
   }
-  @keyframes beam-spin { to { --beam: 360deg; } }
+  .beam-spin {
+    position: absolute;
+    inset: -50%;
+    background: conic-gradient(from 0deg, transparent 0%, rgba(var(--primary-rgb), .9) 10%, transparent 22%);
+    animation: beam-rotate 5s linear infinite;
+    will-change: transform;
+  }
+  @keyframes beam-rotate {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
   .tile:hover {
     border-color: rgba(var(--primary-rgb), .35);
     box-shadow: 0 8px 24px rgba(var(--bg-rgb), .5);

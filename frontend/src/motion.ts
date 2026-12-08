@@ -65,7 +65,9 @@ export function formatNumber(n: number): string {
 
 /** 鼠标跟随 3D 倾斜 + 光斑坐标。
  *  rAF 插值（lerp 0.14）保证平滑，离开时缓动归位；
- *  同时写入 --mx/--my 供卡片光斑伪元素定位。
+ *  同时写入 --mx/--my（px）供卡片光斑伪元素以 transform 定位（compositor-only，v0.2.1 ④）。
+ *  rect 缓存：pointerenter 读一次 getBoundingClientRect，onMove 复用缓存，
+ *  避免每事件在 transform 动画中强制 layout；scroll/resize 时失效重读。
  *  指针驱动的微交互由用户鼠标直接控制，不做 reduced-motion 门禁
  *  （该偏好仅约束无限循环/自主动画，见 CSS 侧）。 */
 export function tilt(node: HTMLElement, opts?: { max?: number }) {
@@ -74,6 +76,9 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
   let lift = 0, liftT = 0;
   let scale = 1, scaleT = 1;
   let raf = 0, hovering = false;
+  // 缓存 border-box；null 表示需重读（enter / scroll / resize 后）
+  let rect: DOMRect | null = null;
+  function invalidate() { rect = null; }
 
   function loop() {
     cx += (tx - cx) * 0.14;
@@ -100,22 +105,32 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
   function kick() {
     if (!raf) raf = requestAnimationFrame(loop);
   }
-  function onEnter() {
+  // 写光斑坐标（px，相对缓存 rect 左上），返回归一化分数供 tilt 角度用。
+  // rect 缺失时惰性重读一次（enter / scroll / resize 后的首事件）。
+  function writeSpot(clientX: number, clientY: number): { px: number; py: number } | null {
+    const r = rect ?? (rect = node.getBoundingClientRect());
+    if (r.width === 0 || r.height === 0) return null;
+    const ox = clientX - r.left;
+    const oy = clientY - r.top;
+    node.style.setProperty("--mx", ox.toFixed(1) + "px");
+    node.style.setProperty("--my", oy.toFixed(1) + "px");
+    return { px: ox / r.width, py: oy / r.height };
+  }
+  function onEnter(e: PointerEvent) {
     hovering = true;
     liftT = -4;
     scaleT = 1.015;
+    rect = null; // enter 时重读一次（此刻 transform 近恒等，缓存稳定）
+    // 立即用 enter 坐标写光斑：防 .tilting opacity 1 时光斑停在默认位
+    writeSpot(e.clientX, e.clientY);
     node.classList.add("tilting");
     kick();
   }
   function onMove(e: PointerEvent) {
-    const r = node.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) return;
-    const px = (e.clientX - r.left) / r.width;
-    const py = (e.clientY - r.top) / r.height;
-    tx = (0.5 - py) * max * 2;
-    ty = (px - 0.5) * max * 2;
-    node.style.setProperty("--mx", (px * 100).toFixed(1) + "%");
-    node.style.setProperty("--my", (py * 100).toFixed(1) + "%");
+    const f = writeSpot(e.clientX, e.clientY);
+    if (!f) return;
+    tx = (0.5 - f.py) * max * 2;
+    ty = (f.px - 0.5) * max * 2;
     kick();
   }
   function onLeave() {
@@ -131,12 +146,17 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
   node.addEventListener("pointerenter", onEnter);
   node.addEventListener("pointermove", onMove);
   node.addEventListener("pointerleave", onLeave);
+  // scroll 用 capture 捕获任意祖先容器（含 chips 内滚）的滚动；resize 同理失效缓存
+  window.addEventListener("scroll", invalidate, { passive: true, capture: true });
+  window.addEventListener("resize", invalidate, { passive: true });
   return {
     destroy() {
       cancelAnimationFrame(raf);
       node.removeEventListener("pointerenter", onEnter);
       node.removeEventListener("pointermove", onMove);
       node.removeEventListener("pointerleave", onLeave);
+      window.removeEventListener("scroll", invalidate, { capture: true });
+      window.removeEventListener("resize", invalidate);
     },
   };
 }

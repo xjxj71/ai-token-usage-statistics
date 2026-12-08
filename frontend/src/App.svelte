@@ -481,14 +481,22 @@
     background: var(--bg);
     color: var(--text);
   }
-  /* 页面级环境光：跟随鼠标的柔和光晕 */
+  /* 页面级环境光：跟随鼠标的柔和光晕。
+     compositor-only 改造（v0.2.1 ④）：固定 1200×1200 层 + transform 跟随光标，
+     渐变中心恒在层中心（= 光标处），形状/透明度与原 `at var(--gx) var(--gy)` 逐像素一致；
+     --gx/--gy 只驱动 transform，光标移动不再重绘整个视口。 */
   .shell::before {
     content: '';
     position: fixed;
-    inset: 0;
+    left: 0;
+    top: 0;
+    width: 1200px;
+    height: 1200px;
     pointer-events: none;
     z-index: 0;
-    background: radial-gradient(600px circle at var(--gx, 50%) var(--gy, 30%), rgba(var(--primary-rgb), 0.05), transparent 60%);
+    background: radial-gradient(600px circle at 50% 50%, rgba(var(--primary-rgb), 0.05), transparent 60%);
+    transform: translate3d(calc(var(--gx, 50vw) - 600px), calc(var(--gy, 30vh) - 600px), 0);
+    will-change: transform;
   }
   .hidden { display: none !important; }
   .shell-main {

@@ -336,19 +336,28 @@
     position: relative;
     overflow: hidden;
   }
+  /* compositor-only 改造（v0.2.1 ④）：固定 520×520 光斑层 + transform 跟随，
+     渐变中心恒在层中心（= 光标处），与原 `at var(--mx) var(--my)` 形态/透明度一致；
+     --mx/--my 由 tilt 写 px（见 motion.ts），只驱动 transform，不再每事件重绘卡片。
+     默认 0px 仅在未悬停（opacity 0）时生效；tilt 在 pointerenter 即写入真实坐标。 */
   .tile::before,
   .chart-card::before {
     content: '';
     position: absolute;
-    inset: 0;
+    left: 0;
+    top: 0;
+    width: 520px;
+    height: 520px;
     pointer-events: none;
     opacity: 0;
     transition: opacity 0.35s;
-    background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(var(--primary-rgb), 0.1), transparent 65%);
+    background: radial-gradient(260px circle at 50% 50%, rgba(var(--primary-rgb), 0.1), transparent 65%);
+    transform: translate3d(calc(var(--mx, 0px) - 260px), calc(var(--my, 0px) - 260px), 0);
     z-index: 1;
   }
   .tile.tilting::before,
   .chart-card.tilting::before {
     opacity: 1;
+    will-change: transform;
   }
 }
