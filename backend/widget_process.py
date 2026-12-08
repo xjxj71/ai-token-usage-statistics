@@ -179,7 +179,7 @@ class _WidgetApi:
         """
         try:
             h = round(float(height))  # round(float) 已返回 int（RUF046）
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         h = max(240, min(900, h))
         window = self._window

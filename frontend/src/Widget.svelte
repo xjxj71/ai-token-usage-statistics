@@ -88,9 +88,11 @@
   function measureNaturalHeight(): number {
     if (!widgetEl) return 0;
     widgetEl.style.height = "auto";      // 内联覆盖 100vh
-    const h = widgetEl.offsetHeight;     // 同步 reflow：自然内容高度
-    widgetEl.style.height = "";          // 还原（同一 JS task，无绘制中间态）
-    return h;
+    try {
+      return widgetEl.offsetHeight;      // 同步 reflow：自然内容高度
+    } finally {
+      widgetEl.style.height = "";        // 还原（同一 JS task，无绘制中间态）
+    }
   }
   function scheduleFit() {
     if (fitTimer) clearTimeout(fitTimer);
@@ -105,6 +107,7 @@
   }
 
   $effect(() => {
+    // void 读取仅为建立依赖追踪（Svelte 5 runes），勿当死代码删除
     void visibleStatuses; void agentTotals; void quotaItems;
     void settings.cards; void showSettings; void allAgentIds;
     if (!initialLoaded) return;
