@@ -68,3 +68,12 @@ max 帧尖峰：beamIdle 97.5→33.6ms、干净 sweep 65.4→34.1ms（严重掉�
 - 四条全覆盖：①S1 ②S2 ③S1 ④S3；文件冲突：S1/S3 都触 BentoOverview/App.svelte → 顺序执行 S2→S1→S3
 - 类型一致：fit_height 前后端同名；agents 共享走既有 WidgetSettings.agents（无新后端键）
 - 已知坑内置：SetWindowPos flags/物理宽度/deadband（S2）、双层 tilt 遮挡几何（S1）、compositor 改造视觉等价论证（S3）、CI skipif
+
+## 执行状态（2026-12-09 补记，全部完成）
+
+- **S2** 71e1ee2+ed51fe9：窗口高度自适应（双审查闭环；原生 oracle 差 0、焦点不抢实证）。
+- **S1** 191d5aa+ab3f37e：概览重构/可配置/遮挡（双审查闭环；高度等式 529=117+210+178+24 双向、跨面同步 live、5 处等价修改核验）。
+- **S3** ebea693+354c2f4+a952d87：compositor 改造（规格审查揪出 beam 相似矩形宽高比>√3 缺弧→正方形返工，控相矩阵 10 组逐像素等价；质量审查揪出嵌套 tilt 缓存偏移→每事件新读修复，12.44px→0.02px）。
+- **S4** eae1138+d73974c+b04034d：**trusted-click 取证推翻 S1 preventDefault pattern**（Chromium 预翻回滚致真实点击 DOM 停前态，合成 click 测试盲区）→ onchange+tick 全量回写，两组件同修双通道验证。安装版实测全 PASS：性能前后对照 beam 131→2（-98%）/hover 163→22（-87%）/sweep 724→338（-53%）、高度等式三态、窗口 oracle 差 0px、焦点 62 采样零抢占、16 组悬停态零裁切、六项回归全过。用户原偏好（cards 2/agents 3/on_top false/bounds 1588,542,320,480）收尾误恢复默认后已完整恢复。
+- **发布**：main 合并（b04034d）+ tag v0.2.1（d73974c）+ GitHub Release（资产 21,614,598B）；354 测试绿。
+- **流程教训**：①合成 click 无 Chromium 原生预翻——checkbox 类交互必须 trusted 通道验证；②视觉等价声称必须覆盖真实尺寸/宽高比（beam 控相矩阵教训）；③审查者给的修复 snippet 也需实现者核验（height:200% 非正方形缺陷被实现者纠正）。
