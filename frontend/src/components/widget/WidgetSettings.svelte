@@ -27,23 +27,29 @@
 <!-- onmousedown 仅阻止 easy_drag 整窗拖动劫持，非交互语义，无需 ARIA role -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="w-settings" onmousedown={(e) => e.stopPropagation()}>
+  <!-- checkbox 一律 onclick preventDefault 纯状态驱动（同 AgentPickPopover）：
+       全部取消→agents=[] 回退默认全勾选时计算值 true→true 不变，Svelte 不会
+       回写被原生点击翻过的 DOM，onchange 方案会留下 stale-checked 分歧 -->
   <div class="g-title">统计卡片</div>
   {#each cards as c (c.id)}
     <label class="g-item">
-      <input type="checkbox" checked={selectedCards.includes(c.id)} onchange={() => onToggleCard(c.id)} />
+      <input type="checkbox" checked={selectedCards.includes(c.id)}
+        onclick={(e) => { e.preventDefault(); onToggleCard(c.id); }} />
       {c.label}
     </label>
   {/each}
   <div class="g-title">监控 Agent</div>
   {#each agents as a (a)}
     <label class="g-item">
-      <input type="checkbox" checked={selectedAgents.includes(a)} onchange={() => onToggleAgent(a)} />
+      <input type="checkbox" checked={selectedAgents.includes(a)}
+        onclick={(e) => { e.preventDefault(); onToggleAgent(a); }} />
       {a}
     </label>
   {/each}
   <div class="g-title">窗口</div>
   <label class="g-item">
-    <input type="checkbox" checked={onTop} onchange={onToggleOnTop} />
+    <input type="checkbox" checked={onTop}
+      onclick={(e) => { e.preventDefault(); onToggleOnTop(); }} />
     窗口置顶
   </label>
   <label class="g-item g-slider">
