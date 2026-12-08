@@ -283,8 +283,50 @@ def _load_tray_image():
     return Image.new("RGB", (32, 32), (79, 70, 229))
 
 
-def show_tray(base_url: str) -> None:
+def _double_click_interval() -> float:
+    """System double-click threshold in seconds (Windows)."""
+    return ctypes.windll.user32.GetDoubleClickTime() / 1000.0
+
+
+def _tray_icon_class():
+    """Return the tray Icon subclass, importing pystray lazily.
+
+    A factory rather than a module-level class so that importing tray_app
+    (e.g. from the ``--widget`` child process) does not pull in pystray,
+    preserving the deferred-import pattern used by show_tray.
+    """
     import pystray
+
+    class _TrayIcon(pystray.Icon):
+        """单击无动作；双击（≤系统双击间隔）激活 default「打开面板」；右击菜单不变。
+
+        pystray 0.19.5 的 WM_LBUTTONUP 直接激活 default 菜单项（单击即开浏览器），
+        且其窗口类注册 style=0（无 CS_DBLCLKS），双击只产生两次 WM_LBUTTONUP。
+        这里用时间戳法判双击，不改窗口类注册。
+        """
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._last_lbutton_up = 0.0
+
+        def _on_notify(self, wparam, lparam):
+            if sys.platform == "win32" and lparam == 0x0202:  # WM_LBUTTONUP
+                now = time.monotonic()
+                if (
+                    self._last_lbutton_up
+                    and now - self._last_lbutton_up <= _double_click_interval()
+                ):
+                    self._last_lbutton_up = 0.0
+                    self()  # default 菜单项：打开面板
+                else:
+                    self._last_lbutton_up = now
+                return
+            super()._on_notify(wparam, lparam)
+
+    return _TrayIcon
+
+
+def show_tray(base_url: str) -> None:
     from pystray import Menu, MenuItem
 
     icon_image = _load_tray_image()
@@ -318,7 +360,7 @@ def show_tray(base_url: str) -> None:
         ))
     items.append(MenuItem("退出", on_exit))
     menu = Menu(*items)
-    icon = pystray.Icon(
+    icon = _tray_icon_class()(
         "ai-token-usage",
         icon_image,
         title=f"AI 用量统计 v{get_app_version()} · 就绪 · {base_url}",
