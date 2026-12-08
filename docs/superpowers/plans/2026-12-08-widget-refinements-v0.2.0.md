@@ -255,3 +255,12 @@ agent 少→卡片贴合内容；>280px→内滚；空间不足→flex-shrink �
 - 七条意见全覆盖：①R4.1 ②R1.1/1.2/1.3+R4.2 ③R2 ④R1.3 ⑤R1.3 ⑥R4.3 ⑦R3
 - 类型一致性：opacity 三方（maintenance 默认/校验 ↔ API 模型 ↔ 前端 WidgetSettings）均 [0.3,1.0] float；_put_settings 复用现有 helper；Action 延迟 import（clr 加载后）
 - 已知坑内置：BeginInvoke marshaling（实证死锁）、before_show GUI 线程 vs shown worker 线程、APPWINDOW 必须清、ShowInTaskbar 禁用、租约表缺失降级、CI ubuntu skipif
+
+## 执行状态（2026-12-08 补记，全部完成）
+
+- **R1** c2fc4f0+102a057：opacity 链路 + BeginInvoke marshaling + 任务栏隐藏。实现期发现并修复计划顺序 bug（Opacity 跨 1.0 触发 CreateParams exstyle 重设 → 必须先 Opacity 后 exstyle + set_opacity 后幂等重施加，隐藏 Form probe 实证）；审查修复：GUI 回调异常兜底、opacity closing flush、顺序回归测试（对调必红）。
+- **R2** b67aa11+ef2acbe+fedffd0：租约+活动门控、过期过滤、expires_max monitor 时刻重估（封死崩溃冻结恒 running 窗口，红绿重放+端到端探针实证）。**租约语义经 hermes 自身源码查证闭环**：整 turn 持有含工具执行、TTL 300s/60s 续租、fail-closed（过期=可靠 not-running）、conversation_id=压缩链根（全局 COUNT 不 join 正确）；R5 实测期间用户真实会话活跃 → running/exact 现场双向实证。
+- **R3** cb21b2c：时间戳判双击；工厂惰性 import 规避 pystray xorg 后端 headless CI 崩溃（DisplayConnectionError 非 ImportError，源码实证）。
+- **R4** 5b3d5a9+d38a1df：状态区自适应/滑杆/概览状态条 + reconcile 防护 + onOpen 补拉；响应式 span4/span2 为必需等价修改；check 0 errors 0 warnings（存量 warning 因动态 class 插值消失，编译器对照实证非误删）。
+- **R5** 297df11：bump 0.2.0 + 构建（Successful compile，0 ERROR）+ 重装 + 七项专项实测全 PASS（任务栏 exstyle 0x10088/透明度 alpha153/置顶 TOPMOST 位翻转无死锁/hermes 双向门控/状态区贴合与内滚/概览 SSE 实时刷新零位移/回归不缩水）；托盘点击与滑杆/📌 运行时手感留用户随手验证（消息级单测+调查实验背书，用户测试期间随手操作附带实证无死锁）。349 测试绿。
+- 遗留备查：CHANGELOG 旧特性线 [0.2.0]-2026-05-28 与本次重号（历史遗留不改写）；R2 Minor 1（leases==0 短路）不做——_persist_disabled 盲区需活动兜底（源码依据）；R4 Minor 2/3 dev-only/外观级。
