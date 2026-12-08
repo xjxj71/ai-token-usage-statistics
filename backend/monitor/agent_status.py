@@ -85,26 +85,45 @@ def derive_state(
 
 # ── 跳变表：running_since / completed_at（v0.2.2 ⑤）─────────
 
-# name → {"state": str, "rs": float|None, "ca": float|None}
+# name → {"state": str, "rs": float|None, "ca": float|None, "now": float}
 _transitions: dict[str, dict] = {}
 
 
 def _apply_transitions(
-    name: str, derived_state: str, last: float | None, now: float
+    name: str,
+    derived_state: str,
+    last: float | None,
+    now: float,
+    *,
+    forced_idle: bool = False,
 ) -> tuple[str, float | None, float | None]:
     """由 derive_state 结果维护跳变语义，返回 (state, running_since, completed_at)。
 
     running：rs 延续（prev 也是 running）否则 now；ca=None。
     非 running：prev running → ca=now（跳变时刻）；prev completed 且未超 TTL
-    → 延续 ca；否则 derive 为 completed 且 last≤TTL → last 代理（重启无历史）；
+    → 延续 ca；否则 derive 为 completed 且 last≤TTL → last 代理（重启无历史；
+    稳态 ca 过期而 last 新鲜时同样触发，与 derive completed 分支自洽）；
     否则 ca=None。display = ca 未超 TTL ? completed : idle。
     last 代理仅限 derive=completed：WSL 停止等强制 idle 不得被代理翻成
     completed（保持 WSL 短路契约）。
+
+    ``forced_idle``（F2）：wsl_ok=False 短路的 agent 专用 —— 无条件清
+    rs/ca 落 idle，prev=running 也不设 ca=now（WSL 运行中停止不得显示
+    completed 2h）。
+
+    乱序防护（F3）：条目记录 last-applied now；旧快照（now < prev.now）
+    迟到时拒绝落写、原样返回 prev，避免旧 REST 快照覆盖 loop 新状态致
+    ca 漂移。同一 now 允许（幂等延续）。
 
     纯同步块无 await → 事件循环内原子，REST/loop 并发无需锁；重复检测同一
     跳变幂等（prev.state 已更新，走延续分支，ca 不漂移）。
     """
     prev = _transitions.get(name)
+    if prev is not None and now < prev.get("now", now):
+        return prev["state"], prev["rs"], prev["ca"]
+    if forced_idle:
+        _transitions[name] = {"state": "idle", "rs": None, "ca": None, "now": now}
+        return "idle", None, None
     ttl = settings.status_completed_ttl_seconds
     if derived_state == "running":
         rs = (
@@ -125,11 +144,13 @@ def _apply_transitions(
         ):
             ca = prev["ca"]
         elif derived_state == "completed" and last is not None and now - last <= ttl:
-            ca = last  # 重启无历史：last_activity 代理（强制 idle 不适用）
+            # last_activity 代理：重启无历史，或稳态 ca 过期而 last 新鲜
+            # （与 derive completed 分支自洽；强制 idle 不适用）
+            ca = last
         else:
             ca = None
         state = "completed" if ca is not None and now - ca <= ttl else "idle"
-    _transitions[name] = {"state": state, "rs": rs, "ca": ca}
+    _transitions[name] = {"state": state, "rs": rs, "ca": ca, "now": now}
     return state, rs, ca
 
 
@@ -313,15 +334,19 @@ async def compute_status() -> list[AgentStatus]:
             exact_running = False
             authoritative = False
         is_wsl_agent = name in WSL_AGENTS
+        agent_wsl_ok = wsl_ok if is_wsl_agent else True
         state, source = derive_state(
             now,
             last,
             exact_running=exact_running,
             process_alive=(not is_wsl_agent) and name in processes,
-            wsl_ok=(wsl_ok if is_wsl_agent else True),
+            wsl_ok=agent_wsl_ok,
             exact_authoritative=authoritative,
         )
-        state, rs, ca = _apply_transitions(name, state, last, now)
+        # forced_idle：WSL 停止短路时清跳变表，prev=running 也不得 completed
+        state, rs, ca = _apply_transitions(
+            name, state, last, now, forced_idle=not agent_wsl_ok
+        )
         out.append(AgentStatus(name, state, _iso(last), source, running_since=rs, completed_at=ca))
     return out
 
