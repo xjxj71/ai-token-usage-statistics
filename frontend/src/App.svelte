@@ -275,6 +275,8 @@
       },
       () => {
         sseConnected = true;
+        // 重连补拉：治愈「首拉失败后状态条永显加载中」与「断线期间错过状态变化」
+        fetchAgentStatus().then((r) => (agentStatuses = r.agents)).catch(() => {});
       },
       (event: any) => {
         if (event?.type === "agent_status" && Array.isArray(event.agents)) {
