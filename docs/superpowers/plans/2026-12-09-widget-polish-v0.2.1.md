@@ -45,6 +45,17 @@
 - 约束：所有时长/缓动/幅度/颜色不变；不 gate 任何效果；countUp/tilt lerp 参数不动
 - 验证：check/build；dev 浏览器帧间隔采样对比（合成 mousemove 扫过 tiles + 静止 beam）：改造前后 rAF 帧间隔分布/长任务对比取证；截图视觉对比（光晕/光斑/阴影/光束位置形态一致）
 
+**S3 性能取证归档（CDP devtools.timeline，1600×900 amber，前=改造前 build/后=新 build，同机同法）**：
+| 场景 | 指标 | 前 | 后 |
+|---|---|---|---|
+| beam 空转 2s | Paint 次数 / paintMs | 131 / 60.6 | 4 / 5.7 |
+| 静止悬停单 tile 2s | Paint 次数 / paintMs | 162 / 56.7 | 24 / 12.4 |
+| 扫无图表 tile 3s | Paint / paintMs / Layout | 762 / 339.4 / 17 | 338 / 153.0 / 17 |
+| 全 sweep 3s（含图表） | Paint / paintMs | 766 / 402.9 | 390 / 152.3 |
+
+max 帧尖峰：beamIdle 97.5→33.6ms、干净 sweep 65.4→34.1ms（严重掉帧消除）。环境为 RDP 32Hz（基线帧间隔 31-33ms），17ms 目标物理不可达——paint 计数为环境无关决定性证据；60fps p95 达标数据需本机 60Hz 会话复测（留 S4/后续）。hover 阴影保留原 transition（依据：一次性 250ms 小区域、overflow:hidden 裁预渲染层→不等价）。
+**规格审查返工记录**：beam inset:-50% 为 2W×2H 相似矩形，宽高比>√3 旋转覆盖不足（真实 hero 5.70/2.32/2.46 档光束弧周期性消失，控相渲染证伪等价声称）→ 改居中正方形边长 max(2W,2H)（aspect-ratio+min-width），复验矩阵 5.70/2.32 × 0°/45°/75°/90°/270°。
+
 ### 任务 S4：bump 0.2.1 + 构建 + 重装实测 + 发布
 
 - **前置修复（S1 审查遗留，必做）**：WidgetSettings.svelte:33/40/46 三处 checkbox 的 stale-checked 回退隐患——改 AgentPickPopover 同款 `onclick preventDefault` 纯状态驱动（全取消回退默认时计算值 true→true，Svelte 不回写被原生翻过的 DOM）；check/build 验证
