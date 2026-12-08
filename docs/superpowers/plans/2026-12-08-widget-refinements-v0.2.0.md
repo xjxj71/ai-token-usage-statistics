@@ -193,6 +193,7 @@ agent 少→卡片贴合内容；>280px→内滚；空间不足→flex-shrink �
     else saveSettings({ opacity: v });          // 浏览器 dev 回退
   }
 ```
+- **R1 质量审查提示（必做）**：flushSettings 成功 reconcile（settings = effective）时，若 native opacity PUT 在途（Python 侧 0.5s 防抖未落盘），effective.opacity 是旧值 → 滑杆乐观值回跳。防护：reconcile 合并时**保留本地 opacity**（`settings = { ...effective, opacity: settings.opacity }`）——opacity 只经 setOpacity 路径变更，服务端值下次启动 fetch 时自然对齐；on_top 同款既有模式一并保留本地值。
 - WidgetSettings.svelte 加 props opacity/onOpacity；「窗口」组加：
 ```svelte
   <label class="g-item g-slider">
