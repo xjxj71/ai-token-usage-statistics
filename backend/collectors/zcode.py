@@ -170,8 +170,9 @@ def _source_signature(db_path: Path) -> tuple | None:
 # 视为崩溃残留（正常模型请求远短于此），不再作为运行信号。
 _MODEL_RUNNING_MAX_AGE_MS = 1800 * 1000
 
-# b/c 路的新鲜 session 子查询：走 part_session / message 的 session_id 索引，
-# 实测 ~28ms/轮；朴素 JOIN 全表 json_extract 602ms 不可接受（5s 轮询）。
+# b/c 路的新鲜 session 子查询：命中 session_id 前导复合索引
+# message_session_sequence_idx / part_session_message_sequence_idx（EQP 实测）；
+# 朴素 JOIN 全表 json_extract 602ms 不可接受（5s 轮询）。
 _FRESH_SESSIONS_SQL = "SELECT id FROM session WHERE time_updated > ?"
 
 
@@ -213,7 +214,8 @@ def running_signal_sync(db_path: str | Path) -> bool | None:
                 (session_cutoff,),
             ).fetchone():
                 return True
-            # c. 运行中工具 part
+            # c. 运行中工具 part（耗时随新鲜 session 的 parts 数伸缩；
+            #    ~28ms/轮为典型负载实测值，非上界）
             return conn.execute(
                 "SELECT 1 FROM part "
                 f"WHERE session_id IN ({_FRESH_SESSIONS_SQL}) "
