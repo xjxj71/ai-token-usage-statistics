@@ -13,7 +13,8 @@
 - **任务 0-11 全部完成**，每任务经规格+质量双审查（含修复复审）。关键 commit：SSE 48168ab/6d99a55；设置 2a3df6b/1b7eeed/55444f8；API 4b264df/24fe006；推导 62b6cd7/26d851a；信号源 1f709db/62a1f36；监控 fde08d7/8a75691；窗口层 1bfd672/1e0cbca/887cf49；前端数据层 78ce0bd/56df624/0d682dd；界面 f26db76/75d808b；打包 cf58748/9656cc2/ad91518；冒烟修复 5576033/8b26cc6/bf3eea5；测试隔离 51afe5c。
 - **任务 12a 完成**：原生窗口冒烟 PASS（右下角渲染、4 卡+状态区+底栏）；bounds 持久化 PASS（SetWindowPos 后坐标精确落盘）；closing flush PASS（防抖窗内 WM_CLOSE 最终位置落盘）；进程表校准无误匹配/漏匹配；重建 0 ERROR；289 测试绿 + check 0 errors。
 - **最终整体审查**：发现跨任务契约 bug I-1（PROCESS_PATTERNS 键 "open-code" ≠ 注册 id "opencode"，opencode 进程信号静默失效）——修复 + 键集契约测试 + 重建（见任务 5 勘误）。残留观察（hermes 非 dict 守卫已顺手修；App unused import、回滚 GET 序号）留后续。
-- **任务 12b/12c 待用户确认**：安装版更新需同意退出运行中托盘（不未经同意动用户实例）；发布（合并/tag/GitHub Release）待指示。安装器定稿于 build/output/AI-Token-Usage-Setup-0.1.18.exe。
+- **任务 12b 完成**（用户授权「安装更新并发布」）：首轮安装实测项 1-4 PASS（真实数据口径精确吻合、设置持久化、主题实时跟随），项 5 发现**尺寸冷启动缩水缺陷**（pywebview create 落 Form.Size/outer、frameless 切边框保留客户区 → 每轮 −16/−39）。修复 2aca556（shown 后重施加尺寸，保存/恢复精确不动点，任意 DPI 成立；复审含安装器字节码直检）。重装修复版补测：连续 3 轮冷启动尺寸恒等、自定义 360×520 关闭后逐字段精确恢复、重复开启互斥体静默退出、WM_CLOSE 退出码 0——项 5/6/7 全 PASS；项 8 托盘菜单视觉留用户随手验证、项 9 单测覆盖。实测清单闭环。
+- **任务 12c 完成**：合并 main（1d2055b，干净 merge）→ 合并态 293 测试绿 + ruff 0 错 → 推送 main + annotated tag v0.1.18（cf58748）→ GitHub Release（唯一资产 AI-Token-Usage-Setup-0.1.18.exe，21,599,809 字节）。首轮 CI（ubuntu）2 个 Windows 专属 ctypes 测试失败 → 088be76 加平台 skipif 修复重推。
 
 **本机环境约定（来自项目记忆，务必遵守）：**
 - Python 一律用 `./.venv-win/Scripts/python.exe`（Git Bash 里 `python` 不在 PATH）。
