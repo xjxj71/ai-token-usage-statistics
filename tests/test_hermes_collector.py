@@ -456,6 +456,63 @@ async def test_fresh_and_null_expiry_leases_counted(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_leases_expires_max_stored(tmp_path):
+    """计入行的 max expires_at 存状态（NULL 行不参与 MAX），供 monitor
+    在状态被快路径冻结后按当前时刻重估租约有效性。"""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    now = time.time()
+    _write_state_db(
+        db_path,
+        [{"id": "s1", "started_at": started, "input": 100}],
+        leases=[now + 100, None, now - 100, now + 500],
+    )
+    collector = HermesCollector()
+    _, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["turn_leases"] == 3
+    assert state["turn_leases_expires_max"] == pytest.approx(now + 500)
+
+
+@pytest.mark.asyncio
+async def test_all_null_expiry_leases_none_max(tmp_path):
+    """有行但全 NULL expires → leases>0 且 expires_max=None（防御态，
+    monitor 落活动兜底）；区别于无行（leases=0）。"""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    _write_state_db(
+        db_path,
+        [{"id": "s1", "started_at": started, "input": 100}],
+        leases=[None, None],
+    )
+    collector = HermesCollector()
+    _, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["turn_leases"] == 2
+    assert state["turn_leases_expires_max"] is None
+
+
+@pytest.mark.asyncio
+async def test_empty_and_missing_leases_expires_max_none(tmp_path):
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    collector = HermesCollector()
+    state_in = {"last_poll_at": _at(10, 0).isoformat()}
+
+    _write_state_db(db_path, [{"id": "s1", "started_at": started, "input": 100}], leases=0)
+    _, state = await _poll(collector, db_path, state_in, _at(10, 45))
+    assert state["turn_leases"] == 0
+    assert state["turn_leases_expires_max"] is None
+
+    _write_state_db(db_path, [{"id": "s1", "started_at": started, "input": 100}], leases=None)
+    _, state = await _poll(collector, db_path, state_in, _at(10, 45))
+    assert state["turn_leases"] is None
+    assert state["turn_leases_expires_max"] is None
+
+
+@pytest.mark.asyncio
 async def test_bad_activity_values_skipped(tmp_path):
     db_path = tmp_path / "state.db"
     started = int(_at(10, 1).timestamp())

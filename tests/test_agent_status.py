@@ -105,13 +105,18 @@ def test_zcode_missing_db_degrades(tmp_path):
 
 @pytest.mark.unit
 def test_hermes_exact_from_collector_state(monkeypatch):
+    import time
+
     from backend.collectors import base
     from backend.monitor import agent_status
 
     monkeypatch.setattr(
         base, "_read_state_file",
         lambda: {
-            "hermes": {"open_session_ids": ["s1"], "turn_leases": 1},
+            "hermes": {
+                "open_session_ids": ["s1"], "turn_leases": 1,
+                "turn_leases_expires_max": time.time() + 3600,
+            },
             "hermes-win": {},
         },
     )
@@ -152,6 +157,7 @@ def test_hermes_gate_open_only_is_not_running(monkeypatch):
 def test_hermes_gate_lease_overrides_stale_activity(monkeypatch):
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 1,
+        "turn_leases_expires_max": NOW + 100,
         "open_session_activity": {"s1": NOW - 9000},
     })
     assert st._hermes_exact_sync("hermes") is True
@@ -254,6 +260,66 @@ def test_hermes_gate_window_from_settings(monkeypatch):
     })
     monkeypatch.setattr(settings, "status_process_window_seconds", 10)
     assert st._hermes_exact_sync("hermes") is False
+
+
+# ── 崩溃冻结回归：状态被快路径冻结后，租约有效性必须按当前时刻重估 ──
+
+
+@pytest.mark.unit
+def test_hermes_gate_frozen_state_expired_lease(monkeypatch):
+    """任务中途硬崩溃 → DB 无写入 → 快路径永久冻结状态（leases=1 残留）。
+
+    expires_max 已过 → 不得声称 running，落活动兜底（活动陈旧 → False）。
+    """
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 1,
+        "turn_leases_expires_max": NOW + 100,
+        "open_session_activity": {"s1": NOW - 9000},
+    }, now=NOW + 200)
+    assert st._hermes_exact_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_gate_lease_expires_max_boundary(monkeypatch):
+    """expires_max == now 视为已过期（> 才算持有），落活动兜底。"""
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 1,
+        "turn_leases_expires_max": NOW,
+        "open_session_activity": {"s1": NOW - 9000},
+    })
+    assert st._hermes_exact_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_gate_null_expires_max_activity_fallback(monkeypatch):
+    """全 NULL expires 防御态（expires_max=None）→ 不确定，走活动兜底。"""
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 2,
+        "turn_leases_expires_max": None,
+        "open_session_activity": {"s1": NOW - 30},
+    })
+    assert st._hermes_exact_sync("hermes") is True
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 2,
+        "turn_leases_expires_max": None,
+        "open_session_activity": {"s1": NOW - 9000},
+    })
+    assert st._hermes_exact_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_gate_missing_expires_max_activity_fallback(monkeypatch):
+    """旧状态文件无 expires_max 键 + leases>0 → 同样落活动兜底。"""
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 1,
+        "open_session_activity": {"s1": NOW - 9000},
+    })
+    assert st._hermes_exact_sync("hermes") is False
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "turn_leases": 1,
+        "open_session_activity": {"s1": NOW - 30},
+    })
+    assert st._hermes_exact_sync("hermes") is True
 
 
 @pytest.mark.unit

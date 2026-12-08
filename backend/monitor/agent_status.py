@@ -160,6 +160,9 @@ def _hermes_exact_sync(agent: str) -> bool:
 
     open_session_ids 语义是「会话未关闭」（TUI 常驻永不关闭），不能单独
     作为运行信号；租约覆盖任务执行（含工具间隙），活动门控兜底。
+
+    时钟回拨时本门控向 running 方向 fail-open（活动显得更新、租约显得
+    未过期），偏差以回拨幅度为界，不会造成永久性误报。
     """
     from backend.collectors.base import _read_state_file
 
@@ -169,7 +172,16 @@ def _hermes_exact_sync(agent: str) -> bool:
             return False
         leases = state.get("turn_leases")
         if isinstance(leases, int) and not isinstance(leases, bool) and leases > 0:
-            return True
+            # 状态可能被采集快路径冻结（硬崩溃后源库再无写入），租约
+            # 有效性必须按当前时刻重估：expires_max 已过期、或缺失
+            # （全 NULL 防御态 / 旧状态文件）→ 不确定，落活动兜底。
+            expires_max = state.get("turn_leases_expires_max")
+            if (
+                isinstance(expires_max, (int, float))
+                and not isinstance(expires_max, bool)
+                and expires_max > time.time()
+            ):
+                return True
         activity = state.get("open_session_activity") or {}
         if not isinstance(activity, dict):
             return False
@@ -182,6 +194,8 @@ def _hermes_exact_sync(agent: str) -> bool:
         )
         if newest is None:
             return False  # 无活动信息（旧状态文件过渡期）→ 不声称 running
+        # 阈值耦合：有意与 derive_state 的 process 窗共用
+        # status_process_window_seconds（600s），调整该设置会同时影响两处。
         return (time.time() - newest) <= settings.status_process_window_seconds
     except (OSError, ValueError) as e:
         # ValueError 覆盖非法 UTF-8（UnicodeDecodeError）；降级 False，

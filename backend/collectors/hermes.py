@@ -428,16 +428,24 @@ class HermesCollector(BaseCollector):
             # tool-call gaps) and released when it ends; empty when idle.
             # Expired rows left behind by a crashed process must not count
             # (they would re-create the stuck-running bug); NULL expires_at
-            # means "no expiry" and still counts.  Missing table / error →
-            # None: the monitor then falls back to the activity gate.
+            # means "no expiry" and still counts.  MAX(expires_at) of the
+            # counted rows is stored alongside so the monitor can re-check
+            # lease validity at read time: after a hard crash the source db
+            # never changes again, the fast-path freezes this state, and a
+            # bare count would claim running forever.  Missing table /
+            # error → None: the monitor falls back to the activity gate.
             turn_leases: int | None = None
+            leases_expires_max: float | None = None
             try:
                 count_rows = await db.execute_fetchall(
-                    "SELECT COUNT(*) FROM session_turn_leases "
+                    "SELECT COUNT(*), MAX(expires_at) FROM session_turn_leases "
                     "WHERE expires_at IS NULL OR expires_at > ?",
                     (time.time(),),
                 )
                 turn_leases = int(count_rows[0][0])
+                raw_max = count_rows[0][1]
+                if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool):
+                    leases_expires_max = float(raw_max)
             except sqlite3.Error as e:
                 logger.debug("Hermes: session_turn_leases unavailable: %s", e)
 
@@ -450,6 +458,7 @@ class HermesCollector(BaseCollector):
             "open_session_ids": still_open,
             "open_session_activity": open_activity,
             "turn_leases": turn_leases,
+            "turn_leases_expires_max": leases_expires_max,
             "finalized_ids": new_finalized,
             "last_tokens": new_last_tokens,
             "session_marks": new_marks,
