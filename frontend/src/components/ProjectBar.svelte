@@ -3,6 +3,10 @@
   import * as echarts from "echarts";
   import type { BreakdownItem } from "../types";
   import { escapeHtml } from "../utils/escape";
+  import { chartPalette, type ChartPalette } from "../theme.svelte.ts";
+  import { themeState } from "../theme.svelte.ts";
+  import { uiState } from "../ui.svelte.ts";
+  import { tilt } from "../motion";
 
   interface Props {
     breakdown: BreakdownItem[];
@@ -29,7 +33,7 @@
     return `${Math.max(240, rows * 48 + 60)}px`;
   }
 
-  function buildOption(data: BreakdownItem[]) {
+  function buildOption(data: BreakdownItem[], P: ChartPalette) {
     const sorted = [...data].sort((a, b) => {
       const totalA = a.input_tokens + a.output_tokens + a.cache_read_tokens + a.cache_write_tokens;
       const totalB = b.input_tokens + b.output_tokens + b.cache_read_tokens + b.cache_write_tokens;
@@ -38,26 +42,33 @@
 
     const projectNames = sorted.map((d) => d.project || "未知");
     const totals = sorted.map((d) => d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_write_tokens);
+    // Y 轴与柱数据都反转为升序（最大在顶部）；tooltip 的 dataIndex 指向
+    // 升序类目，必须用同序的全名数组取名，否则名字和数值张冠李戴
+    const axisNames = [...projectNames].reverse();
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         axisPointer: { type: "shadow" },
         formatter: (params: any[]) => {
-          const fullName = projectNames[params[0].dataIndex] || params[0].axisValue;
+          const fullName = axisNames[params[0].dataIndex] || params[0].axisValue;
           return `<b>${escapeHtml(fullName)}</b><br/>合计: <b>${formatTokens(params[0].value)}</b>`;
         },
       },
       grid: { left: "4%", right: "12%", bottom: "4%", top: "4%", containLabel: true },
       xAxis: {
         type: "value",
-        splitLine: { lineStyle: { color: "rgba(51,65,85,.5)" } },
+        splitLine: { lineStyle: { color: P.split } },
         axisLabel: {
-          color: "#64748B",
+          color: P.text3,
           fontSize: 11,
           formatter: (v: number) => {
             if (v >= 1e4) return (v / 1e4) + "万";
@@ -67,10 +78,10 @@
       },
       yAxis: {
         type: "category",
-        data: projectNames.map((n) => truncate(n)).reverse(),
+        data: axisNames.map((n) => truncate(n)),
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: "#94A3B8", fontSize: 12 },
+        axisLabel: { color: P.text2, fontSize: 12 },
       },
       series: [
         {
@@ -84,15 +95,15 @@
               type: "linear" as const,
               x: 0, y: 0, x2: 1, y2: 0,
               colorStops: [
-                { offset: 0, color: "#F59E0B" },
-                { offset: 1, color: "#EC4899" },
+                { offset: 0, color: P.projectFrom },
+                { offset: 1, color: P.projectTo },
               ],
             },
           },
           label: {
             show: true,
             position: "right",
-            color: "#94A3B8",
+            color: P.text2,
             fontSize: 11,
             formatter: (p: any) => formatTokens(p.value),
           },
@@ -101,32 +112,51 @@
     };
   }
 
+  let lastDataKey = "";
+  let lastTheme = "";
   $effect(() => {
     if (!chartEl) return;
+    void uiState.view; // keep-alive：视图显示时补初始化/重绘
+    if (chartEl.clientWidth === 0) return; // 隐藏视图不初始化
     if (!chart) {
-      chart = echarts.init(chartEl, "dark");
+      chart = echarts.init(chartEl);
+      lastDataKey = "";
     }
     if (!breakdown?.length) {
       chart.clear();
+      lastDataKey = "";
       return;
     }
-    chart.setOption(buildOption(breakdown), true);
+    // SSE 每次刷新都换新数组引用；内容相同时跳过重建，避免无谓的
+    // notMerge 全量重绘 + 900ms 入场动画重放，也省掉一次 chartPalette()
+    const dataKey = JSON.stringify(breakdown);
+    if (dataKey !== lastDataKey || lastTheme !== themeState.current) {
+      chart.setOption(buildOption(breakdown, chartPalette()), true);
+      lastDataKey = dataKey;
+      lastTheme = themeState.current;
+    } else {
+      chart.resize();
+    }
   });
 
   onMount(() => {
     const handleResize = () => chart?.resize();
     window.addEventListener("resize", handleResize);
+    // 侧栏折叠/容器尺寸变化时自适应（window resize 不触发的场景）
+    const ro = new ResizeObserver(() => chart?.resize());
+    if (chartEl) ro.observe(chartEl);
     return () => {
       window.removeEventListener("resize", handleResize);
+      ro.disconnect();
       chart?.dispose();
     };
   });
 </script>
 
-<div class="chart-card">
+<div class="chart-card" use:tilt={{ max: 1.5 }}>
   <h3 class="chart-title">项目消耗分布</h3>
   {#if !breakdown?.length}
-    <div class="empty-hint">当前范围内没有带项目信息的记录（仅 claude-code / openclaude / zcode 提供工作目录数据）</div>
+    <div class="empty-hint">当前范围内没有带项目信息的记录（仅 claude-code / openclaude / zcode / codex / qoder 提供工作目录数据）</div>
   {/if}
   <div bind:this={chartEl} class="chart-body" style="height:{getChartHeight()}"></div>
 </div>

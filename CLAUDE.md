@@ -1,6 +1,6 @@
 # AI Token Usage Statistics
 
-Token usage tracking and analysis for AI coding assistants (Claude Code, OpenClaw, Hermes, Hermes-Win, OpenClaude).
+Token usage tracking and analysis for AI coding assistants (Claude Code, OpenClaw, Hermes, Hermes-Win, OpenClaude, Codex, Qoder).
 
 ## Project Structure
 
@@ -13,7 +13,7 @@ ai-token-usage-statistics/
 │   ├── collectors/          # 各 Agent 数据采集器
 │   ├── db/                  # SQLite 连接与表结构
 │   ├── pricing/             # 模型定价与费用计算
-│   └── quota/               # 套餐余量监控（Zhipu、Xiaomi）
+│   └── quota/               # 套餐余量监控（Zhipu、Xiaomi、Bailian）
 ├── frontend/
 │   └── src/
 │       ├── App.svelte       # 主应用组件
@@ -44,11 +44,23 @@ cd frontend && npm install && npm run dev
 - `npm run build` - Build frontend
 - `pytest` - Run Python tests
 
+## 数据口径约定（`token_usage`）
+
+所有采集器入库的行口径一致，任何统计直接按行求和即可：
+
+- `input_tokens` 恒为**未命中缓存**的输入；缓存读/写各归 `cache_read_tokens` / `cache_write_tokens`。源工具给出"完整提示词长度"的（ZCode、Codex、Qoder），采集器入库前换算。
+- 每一行都是**真实增量**，不是会话累计快照。Hermes 的源库是会话累计值：进行中的会话每小时写一行增量（由状态里的 `session_marks` 推导，重复轮询重写同样的绝对值，所以状态损坏也不会重复计数），会话结束时删掉该会话的全部行、合并成一行总量（`TokenRecord.replace_session`）。
+- 费用：`cost_usd` = token × **定价表**（`model_pricing` 表，前端可编辑、可从 OpenRouter 刷新，`overlay_pricing()` 让它成为运行时计价依据）；`config/model_pricing.yaml` 只是内置默认价和首次种子。定价表里全 0 的行是占位行，YAML 有价即自动跟进。hanako / openclaw / Hermes 可能存的是供应商上报的实际花费，重算费用时不能覆盖。
+- 改动采集器口径时，同步在 `backend/db/data_migrations.py` 提供一次性迁移（按 `PRAGMA user_version` 门控，迁移前自动留备份），并在真实库的副本上演练后再发布。验证数据相关逻辑要用安装版的真实库 `%APPDATA%\ai-token-usage\data\token_statistic.db`——仓库里的 `data/` 是另一份开发库，agent 构成不同。
+
 ## 套餐余量监控
 
 支持查询大模型套餐剩余用量，当前支持：
-- **智谱 GLM Coding Plan**（Lite/Pro/Max，5小时窗口 + 周额度）
+- **智谱 GLM Coding Plan**（Lite/Pro/Max，5小时窗口 + 周额度；2026-07-30 起为积分制，接口返回 `CREDIT_LIMIT` 时自动识别，历史 V2 prompt 制返回 `TOKENS_LIMIT`）
 - **小米 MiMo Token Plan**（Lite/Standard/Pro/Max，月度 Credits）
+- **阿里云百炼 Token Plan 团队版**（各席位 Credits 额度 + 周期重置时间 + 成员分配 + 订阅到期）。走纯 AK/SK 签名的官方 OpenAPI `GetSubscriptionSeatDetails`（ACS3-HMAC-SHA256，`modelstudio.cn-beijing.aliyuncs.com`，Version 2026-02-10），凭据为管理员提供的阿里云 AccessKey 对（`access_key_id`/`access_key_secret`，建议 RAM 只读子用户）。**无本地估算回退**（没有可靠的 Credits 定价表），失败回 error 快照。席位窗口用 `QuotaWindow.label` 携带「成员 · 档位（状态）」标签，主窗口为团队合计。
+
+套餐卡片底部展示各模型的消耗倍率（积分抵扣系数「输入/缓存/输出」或 prompt 消耗倍率，含非高峰/夜间折扣与生效时段，官方标注的限时活动带「限时」角标）。模型与倍率数据由 `backend/quota/multipliers.py` 自动从官方文档中心同步（智谱 `docs.bigmodel.cn/cn/coding-plan/*.md`、小米 `mimo.mi.com/static/docs/...`，启动时 + 每 6h 刷新，`POST /api/quota/multipliers/refresh` 可手动刷新），失败时回退到本地缓存与内置快照。官方改价常用「~~旧值~~ 新值」删除线标记，解析前会先规范化这类编辑标记；若某次解析比上次少了模型，仍会应用更新但会在日志里留 WARNING（可能是官方下线/改名，也可能是页面格式又变了）。
 
 配置方式：编辑 `config/quota_providers.yaml`，或在前端"设置"面板中填写。
 

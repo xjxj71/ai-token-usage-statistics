@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import yaml
 
+from backend import paths
 from backend.quota.base import QuotaProvider, QuotaSnapshot
 
 logger = logging.getLogger(__name__)
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-_CONFIG_YAML = _PROJECT_ROOT / "config" / "quota_providers.yaml"
+# Resolved via backend.paths so frozen/portable installs work. Tests may
+# monkeypatch this module attribute.
+_CONFIG_YAML = paths.quota_providers_path()
 
 # Cache TTL in seconds.
 _CACHE_TTL = 120  # 2 minutes
@@ -42,11 +43,13 @@ def _ensure_providers_registered() -> None:
     if _PROVIDERS:
         return
     # Import side-effect: registers class in _PROVIDERS
+    from backend.quota.bailian import BailianQuotaProvider
     from backend.quota.xiaomi import XiaomiQuotaProvider
     from backend.quota.zhipu import ZhipuQuotaProvider
 
     _PROVIDERS[ZhipuQuotaProvider.provider_id] = ZhipuQuotaProvider
     _PROVIDERS[XiaomiQuotaProvider.provider_id] = XiaomiQuotaProvider
+    _PROVIDERS[BailianQuotaProvider.provider_id] = BailianQuotaProvider
 
 
 # ── Config loading ─────────────────────────────────────────────
@@ -61,6 +64,8 @@ def _load_config() -> dict[str, dict[str, Any]]:
       TOKEN_STAT_ZHIPU_PLAN_TYPE      → zhipu.plan_type
       TOKEN_STAT_XIAOMI_COOKIE        → xiaomi.cookie (session_token)
       TOKEN_STAT_XIAOMI_PLAN_TYPE     → xiaomi.plan_type
+      TOKEN_STAT_BAILIAN_ACCESS_KEY_ID     → bailian.access_key_id
+      TOKEN_STAT_BAILIAN_ACCESS_KEY_SECRET → bailian.access_key_secret
     """
     import os
 
@@ -95,8 +100,16 @@ def _load_config() -> dict[str, dict[str, Any]]:
     if xiaomi_plan:
         config.setdefault("xiaomi", {})["plan_type"] = xiaomi_plan
 
+    bailian_ak_id = os.environ.get("TOKEN_STAT_BAILIAN_ACCESS_KEY_ID", "")
+    if bailian_ak_id:
+        config.setdefault("bailian", {})["access_key_id"] = bailian_ak_id
+
+    bailian_ak_secret = os.environ.get("TOKEN_STAT_BAILIAN_ACCESS_KEY_SECRET", "")
+    if bailian_ak_secret:
+        config.setdefault("bailian", {})["access_key_secret"] = bailian_ak_secret
+
     # Ensure every provider has an "enabled" key (default False).
-    for pid in ("zhipu", "xiaomi"):
+    for pid in ("zhipu", "xiaomi", "bailian"):
         cfg = config.setdefault(pid, {})
         cfg.setdefault("enabled", False)
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { SessionItem, TokenRecord } from "../types";
+  import { agentBadge } from "../theme.svelte.ts";
 
   interface Props {
     items: SessionItem[];
@@ -10,6 +11,8 @@
     loadDetail: (agent: string, sessionId: string) => Promise<TokenRecord[]>;
     onPageChange: (page: number) => void;
     onPageSizeChange?: (size: number) => void;
+    /** 当前筛选签名：范围/筛选变化时明细缓存必须失效（loadDetail 用的是新范围） */
+    filterKey?: string;
   }
 
   let {
@@ -21,22 +24,27 @@
     loadDetail,
     onPageChange,
     onPageSizeChange,
+    filterKey = "",
   }: Props = $props();
 
   const PAGE_SIZES = [10, 20, 50];
   const DETAIL_LIMIT = 200;
 
   let expandedKey: string | null = $state(null);
-  let loadingKey: string | null = $state(null);
+  let loadingKeys: Record<string, boolean> = $state({});
+  let detailErrors: Record<string, string> = $state({});
   let details: Record<string, TokenRecord[]> = $state({});
   let detailScope = "";
 
-  // Drill-down rows are scoped to the current page; drop caches when paging.
+  // Drill-down rows are scoped to the current page AND filter; drop caches
+  // when either changes, or a session expanded under the old range would
+  // keep showing stale detail under the new one.
   $effect(() => {
-    const scope = `${page}|${pageSize}`;
+    const scope = `${page}|${pageSize}|${filterKey}`;
     if (scope !== detailScope) {
       detailScope = scope;
       details = {};
+      detailErrors = {};
       expandedKey = null;
     }
   });
@@ -70,14 +78,16 @@
       return;
     }
     expandedKey = key;
-    if (!details[key]) {
-      loadingKey = key;
+    if (!details[key] && !loadingKeys[key]) {
+      loadingKeys[key] = true;
+      delete detailErrors[key];
       try {
         details[key] = await loadDetail(s.agent, s.session_id);
-      } catch {
-        details[key] = [];
+      } catch (e: any) {
+        // 失败不缓存成空结果——否则永久显示"暂无明细"且无法重试
+        detailErrors[key] = e?.message || "加载失败";
       } finally {
-        loadingKey = null;
+        delete loadingKeys[key];
       }
     }
   }
@@ -92,20 +102,8 @@
     return pages;
   }
 
-  const agentColors: Record<string, { bg: string; text: string }> = {
-    hermes: { bg: "rgba(99,102,241,.2)", text: "#818CF8" },
-    "hermes-win": { bg: "rgba(129,140,248,.2)", text: "#A5B4FC" },
-    "claude-code": { bg: "rgba(139,92,246,.2)", text: "#A78BFA" },
-    openclaw: { bg: "rgba(16,185,129,.2)", text: "#34D399" },
-    hanako: { bg: "rgba(236,72,153,.2)", text: "#F472B6" },
-    openclaude: { bg: "rgba(245,158,11,.2)", text: "#FBBF24" },
-    "mimo-code": { bg: "rgba(14,165,233,.2)", text: "#38BDF8" },
-    opencode: { bg: "rgba(20,184,166,.2)", text: "#2DD4BF" },
-    zcode: { bg: "rgba(249,115,22,.2)", text: "#FB923C" },
-  };
-
   function getAgentColor(agent: string) {
-    return agentColors[agent] || { bg: "rgba(99,102,241,.2)", text: "#818CF8" };
+    return agentBadge(agent);
   }
 </script>
 
@@ -180,8 +178,10 @@
             <tr class="detail-row">
               <td></td>
               <td colspan="8">
-                {#if loadingKey === key}
+                {#if loadingKeys[key]}
                   <div class="detail-loading">加载请求明细...</div>
+                {:else if detailErrors[key]}
+                  <div class="detail-loading">明细加载失败：{detailErrors[key]}（收起后重新展开可重试）</div>
                 {:else if (details[key] ?? []).length === 0}
                   <div class="detail-loading">该会话暂无明细记录</div>
                 {:else}
@@ -290,10 +290,10 @@
   }
   .size-btn.active {
     background: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .size-btn:hover:not(.active) {
-    background: rgba(99, 102, 241, 0.08);
+    background: rgba(var(--primary-rgb), 0.08);
     color: var(--text);
   }
   table {
@@ -320,17 +320,17 @@
   td {
     padding: 10px 16px;
     font-size: 13px;
-    border-bottom: 1px solid rgba(51, 65, 85, 0.4);
+    border-bottom: 1px solid rgba(var(--border-rgb), 0.4);
     white-space: nowrap;
   }
   .session-row {
     cursor: pointer;
   }
   .session-row:hover td {
-    background: rgba(99, 102, 241, 0.06);
+    background: rgba(var(--primary-rgb), 0.06);
   }
   .session-row.expanded td {
-    background: rgba(99, 102, 241, 0.08);
+    background: rgba(var(--primary-rgb), 0.08);
   }
   .chevron {
     transition: transform 0.15s;
@@ -346,7 +346,7 @@
     font-weight: 600;
   }
   .detail-row td {
-    background: rgba(15, 23, 42, 0.5);
+    background: rgba(var(--bg-rgb), 0.5);
     border-bottom: 1px solid var(--border);
   }
   .detail-table {
@@ -357,7 +357,7 @@
   .detail-scroll {
     max-height: 360px;
     overflow-y: auto;
-    border: 1px solid rgba(51, 65, 85, 0.35);
+    border: 1px solid rgba(var(--border-rgb), 0.35);
     border-radius: 8px;
   }
   .detail-table th {
@@ -368,7 +368,7 @@
     padding: 5px 12px;
     font-size: 12px;
     color: var(--text-2);
-    border-bottom: 1px solid rgba(51, 65, 85, 0.25);
+    border-bottom: 1px solid rgba(var(--border-rgb), 0.25);
   }
   .detail-loading {
     padding: 12px;
@@ -410,7 +410,7 @@
   .page-btn.active {
     background: var(--primary);
     border-color: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .page-btn:disabled {
     opacity: 0.3;

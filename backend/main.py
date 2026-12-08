@@ -11,7 +11,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend import paths
 from backend.api import (
+    agent_status,
     cache_ratio,
     maintenance,
     models,
@@ -22,11 +24,30 @@ from backend.api import (
     summary,
     trend,
     usage,
+    widget,
 )
 from backend.collectors.registry import start_polling, stop_polling
 from backend.config import settings
 from backend.db.database import close_db, init_db
 from backend.maintenance import start_maintenance, stop_maintenance
+from backend.monitor.agent_status import start_status_monitor, stop_status_monitor
+
+
+class FrontendStaticFiles(StaticFiles):
+    """index.html 协商缓存（应用更新后普通刷新即拿新前端）；哈希资源长期缓存。"""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        # 按 content-type 判断而非路径：starlette 各版本对目录路径的规范化不同；
+        # Windows 下 path 可能带反斜杠，先统一分隔符。
+        norm = path.replace("\\", "/")
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
+        elif norm.startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+from backend.pricing.refresh import start_pricing_loop, stop_pricing_loop
+from backend.quota.multipliers import start_refresh_loop, stop_refresh_loop
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +56,13 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     await init_db()
     start_polling()
+    start_status_monitor()
     start_maintenance()
+    # 模型消耗倍率后台同步：启动即拉取官方文档，之后按周期刷新；
+    # 失败时沿用缓存/内置快照，不会阻塞启动。
+    start_refresh_loop()
+    # 模型定价每日自动刷新（当天手动刷新过则跳过）；启动即检查一次。
+    start_pricing_loop()
 
     # Warm the exchange-rate cache in the background; failures fall back to
     # the configured static rate, so nothing needs to be awaited or surfaced.
@@ -50,7 +77,10 @@ async def lifespan(app: FastAPI):
     warmup_task = asyncio.create_task(_warm_rate())
     yield
     warmup_task.cancel()
+    stop_pricing_loop()
+    stop_refresh_loop()
     stop_maintenance()
+    stop_status_monitor()
     stop_polling()
     await close_db()
 
@@ -110,10 +140,12 @@ def create_app() -> FastAPI:
     app.include_router(quota.router, prefix="/api")
     app.include_router(report.router, prefix="/api")
     app.include_router(maintenance.router, prefix="/api")
+    app.include_router(widget.router, prefix="/api")
+    app.include_router(agent_status.router, prefix="/api")
 
-    frontend_dist = settings.frontend_dist.resolve()
+    frontend_dist = paths.frontend_dist()
     if frontend_dist.exists():
-        app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
+        app.mount("/", FrontendStaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 
     return app
 

@@ -21,6 +21,13 @@ node_modules/
 
 # Build output
 frontend/dist/
+dist/
+build/dist/
+build/output/
+build/work/
+build/tray_app/
+assets/app.ico
+assets/tray-32.png
 
 # Runtime data (local databases, collector state)
 data/*.db
@@ -28,6 +35,7 @@ data/*.db-wal
 data/*.db-shm
 data/collector_state.json
 data/exchange_rate.json
+data/model_multipliers.json
 data/app_settings.json
 data/maintenance_state.json
 data/backups/

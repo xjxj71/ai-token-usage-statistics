@@ -68,11 +68,18 @@ export async function fetchProjects(): Promise<string[]> {
 export function createEventSource(
   onMessage: (data: unknown) => void,
   onError?: () => void,
+  onOpen?: () => void,
+  onEvent?: (data: any) => void,
 ): { close: () => void } {
-  const es = new EventSource(`${BASE}/stream`);
-
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const DEBOUNCE_MS = 3000;
+  // When the server closes the stream for good (polling disabled), probe
+  // at low frequency instead of letting EventSource retry every ~3s forever.
+  const PROBE_MS = 60_000;
+
+  let es: EventSource | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
 
   const clearDebounce = () => {
     if (debounceTimer) {
@@ -81,28 +88,83 @@ export function createEventSource(
     }
   };
 
-  es.addEventListener("message", (event: MessageEvent) => {
-    try {
-      const parsed = JSON.parse(event.data);
-      clearDebounce();
-      debounceTimer = setTimeout(() => {
-        onMessage(parsed);
-        debounceTimer = null;
-      }, DEBOUNCE_MS);
-    } catch (e: unknown) {
-      console.warn("SSE parse error:", e);
-    }
-  });
+  const scheduleProbe = () => {
+    if (closed || probeTimer) return;
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      if (!closed) connect();
+    }, PROBE_MS);
+  };
 
-  es.addEventListener("error", () => {
-    clearDebounce();
-    onError?.();
-  });
+  function connect() {
+    es = new EventSource(`${BASE}/stream`);
+
+    es.addEventListener("open", () => {
+      onOpen?.();
+    });
+
+    es.addEventListener("message", (event: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(event.data);
+        if (parsed?.type === "polling_disabled") {
+          // Server ended the stream; EventSource would treat that as an
+          // error and reconnect every ~3s indefinitely. Close and probe.
+          es?.close();
+          es = null;
+          clearDebounce();
+          onError?.();
+          scheduleProbe();
+          return;
+        }
+        // Typed events for the widget / theme sync (agent_status,
+        // settings_changed). new_records keeps its debounced path below.
+        // Isolated: a consumer throwing must not skip the new_records
+        // debounce scheduling or be misreported as a parse error.
+        try {
+          onEvent?.(parsed);
+        } catch (e) {
+          console.warn("SSE event handler error:", e);
+        }
+        // Heartbeats (no new data) keep the connection alive — reloading the
+        // whole dashboard on each of them burned CPU around the clock in the
+        // packaged tray app, whose tab stays open for days.
+        if (parsed?.type !== "new_records") return;
+        clearDebounce();
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          onMessage(parsed);
+        }, DEBOUNCE_MS);
+      } catch (e: unknown) {
+        console.warn("SSE parse error:", e);
+      }
+    });
+
+    es.addEventListener("error", () => {
+      // A drop inside the debounce window must not discard the pending
+      // refresh: the server only sends new_records on the NEXT change, so
+      // an idle user would stare at stale data indefinitely.
+      if (debounceTimer) {
+        clearDebounce();
+        onMessage({ type: "new_records" });
+      }
+      onError?.();
+      // CONNECTING → EventSource retries on its own; CLOSED (server sent a
+      // non-retryable status, or we closed it) → probe at low frequency.
+      if (es?.readyState === EventSource.CLOSED) scheduleProbe();
+    });
+  }
+
+  connect();
 
   return {
     close: () => {
+      closed = true;
       clearDebounce();
-      es.close();
+      if (probeTimer) {
+        clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+      es?.close();
     },
   };
 }
@@ -162,7 +224,13 @@ export async function refreshExchangeRate(): Promise<ConfigResponse> {
 
 export async function updateProviderConfig(
   provider: string,
-  config: Partial<{ enabled: boolean; plan_type: string; session_token: string }>,
+  config: Partial<{
+    enabled: boolean;
+    plan_type: string;
+    session_token: string;
+    access_key_id: string;
+    access_key_secret: string;
+  }>,
 ): Promise<{ status: string }> {
   const res = await fetchWithTimeout(`${BASE}/quota/config`, {
     method: "PUT",
@@ -245,4 +313,72 @@ export async function runCleanup(days?: number): Promise<CleanupResult> {
   const res = await fetchWithTimeout(`${BASE}/maintenance/cleanup${qs}`, { method: "POST" });
   if (!res.ok) throw await parseErr(res, "清理失败");
   return (await res.json()).result;
+}
+
+// ── Desktop widget ─────────────────────────────────────────
+
+export interface AgentStatusItem {
+  agent: string;
+  state: "running" | "completed" | "idle";
+  last_activity: string | null;
+  source: string;
+}
+
+export interface AgentStatusResponse {
+  generated_at: string;
+  agents: AgentStatusItem[];
+}
+
+export interface WidgetBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WidgetSettings {
+  cards: string[];
+  agents: string[];
+  on_top: boolean;
+  bounds: WidgetBounds | null;
+}
+
+export async function fetchAgentStatus(): Promise<AgentStatusResponse> {
+  const res = await fetchWithTimeout(`${BASE}/agent-status`);
+  if (!res.ok) throw new Error(`Agent 状态请求失败: ${res.status}`);
+  return (await res.json()) as AgentStatusResponse;
+}
+
+export async function fetchWidgetSettings(): Promise<WidgetSettings> {
+  const res = await fetchWithTimeout(`${BASE}/widget/settings`);
+  if (!res.ok) throw new Error(`小组件设置请求失败: ${res.status}`);
+  return (await res.json()) as WidgetSettings;
+}
+
+export async function updateWidgetSettings(patch: Partial<WidgetSettings>): Promise<WidgetSettings> {
+  const res = await fetchWithTimeout(`${BASE}/widget/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await parseErr(res, "保存小组件设置失败");
+  return (await res.json()).settings as WidgetSettings;
+}
+
+export async function fetchTheme(): Promise<string> {
+  const res = await fetchWithTimeout(`${BASE}/theme`);
+  if (!res.ok) throw new Error(`主题请求失败: ${res.status}`);
+  return (await res.json()).theme as string;
+}
+
+export async function updateTheme(theme: string): Promise<void> {
+  const res = await fetchWithTimeout(`${BASE}/theme`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    console.warn("主题同步失败:", err.detail || res.status);
+  }
 }

@@ -4,18 +4,43 @@ import logging
 import os
 import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings
+
+from backend import paths
 
 logger = logging.getLogger(__name__)
 
-# How long is_wsl_running() trusts its cached answer. Short enough that a
-# distro start/stop is noticed within one poll cycle, long enough that the
-# WSL-dependent collectors and their helpers share one wsl.exe query.
-_WSL_RUNNING_TTL = 2.0
+# How long is_wsl_running() trusts its cached answer. A "running" answer must
+# stay fresh (collectors read the distro right after); a "stopped" answer can
+# be trusted longer — there is nothing to collect while stopped, and each
+# wsl.exe spawn costs seconds on some machines (observed ~5s with the distro
+# stopped), which used to be paid twice per poll cycle.
+# The running TTL must exceed the poll interval (default 5s): at 2s every
+# WSL collector re-spawned wsl.exe --list --running on every single cycle.
+# A stale "running" answer only costs a failed UNC read, which is handled.
+_WSL_RUNNING_TTL = 10.0
+_WSL_STOPPED_TTL = 15.0
+
+# ensure_claude_projects_readable() spawns `wsl.exe -u root … chown -R &&
+# chmod -R` over the whole projects tree — thousands of files of metadata
+# rewrites.  Doing that every 5s poll is pure load; root-owned files only
+# appear when the user runs Claude Code via sudo, so a 10-minute cadence is
+# plenty (a permission error self-heals within one interval).
+_PERM_FIX_INTERVAL_SECONDS = 600.0
+
+# Windowed (tray/noconsole) builds must not flash a console for wsl.exe.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+
+def _run_quiet(cmd: list[str], **kwargs):
+    kwargs.setdefault("capture_output", True)
+    kwargs.update(_NO_WINDOW)
+    return subprocess.run(cmd, check=False, **kwargs)
 
 
 class Settings(BaseSettings):
@@ -26,10 +51,17 @@ class Settings(BaseSettings):
     # WSL user whose files need root copy (hermes/openclaw run as root)
     wsl_user_root: str = "root"
 
-    db_path: Path = Path("data/token_statistic.db")
-    collector_state_path: Path = Path("data/collector_state.json")
+    db_path: Path = Field(default_factory=paths.db_path)
+    collector_state_path: Path = Field(default_factory=paths.collector_state_path)
 
     poll_interval_seconds: int = 5
+
+    # Desktop-widget agent status derivation (spec §3.3)
+    status_active_window_seconds: int = 90
+    status_process_window_seconds: int = 600
+    status_completed_ttl_seconds: int = 1800
+    status_poll_seconds: int = 5
+
     host: str = "127.0.0.1"
     port: int = 8001
 
@@ -44,12 +76,18 @@ class Settings(BaseSettings):
     # Exchange rate for USD to CNY display (configurable).
     usd_to_cny_rate: float = 7.25
 
-    frontend_dist: Path = Path("frontend/dist")
+    frontend_dist: Path = Field(default_factory=paths.frontend_dist)
 
-    model_config = {"env_prefix": "TOKEN_STAT_"}
+    model_config = {
+        "env_prefix": "TOKEN_STAT_",
+        "env_file": str(paths.env_file_path()),
+        "extra": "ignore",
+    }
 
     # (monotonic_time, result) cache for is_wsl_running()
     _wsl_running_cache: tuple[float, bool] | None = PrivateAttr(default=None)
+    # monotonic time of the last permission-fix pass (throttled)
+    _perm_fix_at: float | None = PrivateAttr(default=None)
 
     @property
     def is_wsl(self) -> bool:
@@ -132,8 +170,10 @@ class Settings(BaseSettings):
             return True
         now = time.monotonic()
         cached = self._wsl_running_cache
-        if cached is not None and now - cached[0] < _WSL_RUNNING_TTL:
-            return cached[1]
+        if cached is not None:
+            ttl = _WSL_RUNNING_TTL if cached[1] else _WSL_STOPPED_TTL
+            if now - cached[0] < ttl:
+                return cached[1]
         running = self._query_wsl_running()
         self._wsl_running_cache = (now, running)
         return running
@@ -148,11 +188,9 @@ class Settings(BaseSettings):
         each: the distro name only survives in the correct decode.
         """
         try:
-            result = subprocess.run(
+            result = _run_quiet(
                 ["wsl.exe", "--list", "--running"],
-                capture_output=True,
                 timeout=5,
-                check=False,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as e:
             logger.debug("wsl.exe --list --running failed: %s", e)
@@ -177,7 +215,15 @@ class Settings(BaseSettings):
         This method chowns and chmods the tree so the default user can read.
         Inside WSL we are already root — direct chmod/chown.
         On Windows we call ``wsl.exe -u root`` to do it.
+
+        Throttled to one pass per ``_PERM_FIX_INTERVAL_SECONDS`` — callers
+        invoke it every poll, but the recursive chown/chmod is expensive.
         """
+        now = time.monotonic()
+        if self._perm_fix_at is not None and now - self._perm_fix_at < _PERM_FIX_INTERVAL_SECONDS:
+            return
+        self._perm_fix_at = now
+
         linux_dir = f"/home/{self.wsl_user_accessible}/.claude/projects"
         try:
             if self.is_wsl:
@@ -209,18 +255,16 @@ class Settings(BaseSettings):
                 return
             safe_user = shlex.quote(self.wsl_user_accessible)
             safe_dir = shlex.quote(linux_dir)
-            result = subprocess.run(
+            result = _run_quiet(
                 [
                     "wsl.exe", "-u", self.wsl_user_root, "-d", self.wsl_distro, "--",
                     "bash", "-c",
                     (f"chown -R {safe_user}:{safe_user} {safe_dir} "
                      f"&& chmod -R a+rX {safe_dir}"),
                 ],
-                capture_output=True,
                 text=True,
                 errors="replace",
                 timeout=30,
-                check=False,
             )
             if result.returncode != 0:
                 logger.warning(
@@ -258,17 +302,15 @@ class Settings(BaseSettings):
                 return False
             safe_src = shlex.quote(linux_src)
             safe_dst = shlex.quote(linux_dst)
-            result = subprocess.run(
+            result = _run_quiet(
                 [
                     "wsl.exe", "-u", self.wsl_user_root, "-d", self.wsl_distro, "--",
                     "bash", "-c",
                     f"cp {safe_src} {safe_dst} && chmod 644 {safe_dst}",
                 ],
-                capture_output=True,
                 text=True,
                 errors="replace",
                 timeout=30,
-                check=False,
             )
             if result.returncode != 0:
                 logger.warning(

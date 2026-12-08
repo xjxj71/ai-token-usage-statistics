@@ -128,6 +128,7 @@ export interface QuotaWindow {
   ratio: number;
   unit: string;
   reset_at: string | null;
+  label?: string | null; // 自定义窗口标签（如百炼席位名），缺省时按 provider 推断
 }
 
 export interface ModelMultiplier {
@@ -135,6 +136,12 @@ export interface ModelMultiplier {
   peak: number;
   off_peak: number;
   peak_hours: string;
+  off_peak_label: string;
+  input_rate: number | null;
+  cached_rate: number | null;
+  output_rate: number | null;
+  rate_unit: string;
+  tag: string; // e.g. "限时" when the vendor marks the rate as a limited-time offer
 }
 
 export interface QuotaSnapshot {
@@ -147,6 +154,9 @@ export interface QuotaSnapshot {
   balance: number | null;
   free_balance: number | null;
   model_multipliers: ModelMultiplier[];
+  multiplier_note: string;
+  multiplier_source: string; // "live" | "cache" | "defaults"
+  multiplier_updated_at: string;
   expires_at: string | null;
   auto_renew: boolean | null;
   fetched_at: string;

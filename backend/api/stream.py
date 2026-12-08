@@ -16,13 +16,23 @@ router = APIRouter(tags=["stream"])
 
 # One queue per connected SSE client. A single shared asyncio.Event would let
 # one client's clear() swallow notifications intended for other clients.
-_subscribers: set[asyncio.Queue[bool]] = set()
+# Payload is a typed event dict (new_records / agent_status / settings_changed).
+_subscribers: set[asyncio.Queue[dict]] = set()
+
+
+def notify_event(payload: dict) -> None:
+    """Fan out a typed SSE event to every connected client.
+
+    The payload must be JSON-serializable and is treated as read-only after
+    fan-out: the same dict object is shared across all client queues.
+    """
+    for q in list(_subscribers):
+        q.put_nowait(payload)
 
 
 def notify_new_records() -> None:
     """Called by the polling loop after a collection cycle with new records."""
-    for q in list(_subscribers):
-        q.put_nowait(True)
+    notify_event({"type": "new_records"})
 
 
 @router.get("/stream")
@@ -38,20 +48,17 @@ async def stream_events():
             yield f"data: {data}\n\n"
             return
 
-        queue: asyncio.Queue[bool] = asyncio.Queue()
+        queue: asyncio.Queue[dict] = asyncio.Queue()
         _subscribers.add(queue)
         try:
             while True:
                 try:
                     # Heartbeat if no notification arrives within the poll
                     # interval — keeps proxies from closing the connection.
-                    notified = await asyncio.wait_for(
+                    payload = await asyncio.wait_for(
                         queue.get(), timeout=settings.poll_interval_seconds
                     )
-                    if notified:
-                        yield f"data: {json.dumps({'type': 'new_records'})}\n\n"
-                    else:
-                        yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+                    yield f"data: {json.dumps(payload)}\n\n"
                 except TimeoutError:
                     yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
                 except Exception:

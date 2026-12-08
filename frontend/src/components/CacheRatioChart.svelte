@@ -3,6 +3,10 @@
   import * as echarts from "echarts";
   import type { CacheRatioItem } from "../types";
   import { escapeHtml } from "../utils/escape";
+  import { chartPalette, type ChartPalette } from "../theme.svelte.ts";
+  import { themeState } from "../theme.svelte.ts";
+  import { uiState } from "../ui.svelte.ts";
+  import { tilt } from "../motion";
 
   interface Props {
     byAgent: CacheRatioItem[];
@@ -44,18 +48,22 @@
    * and the highest at the top — no in-place reverse() needed, keeping
    * the sorted array and the display indices in sync for tooltips.
    */
-  function buildAgentOption(data: CacheRatioItem[]) {
+  function buildAgentOption(data: CacheRatioItem[], P: ChartPalette) {
     const sorted = [...data].sort((a, b) => a.cache_ratio - b.cache_ratio);
     const names = sorted.map((d) => d.agent || "未知");
     const ratios = sorted.map((d) => Math.round(d.cache_ratio * 1000) / 10);
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         axisPointer: { type: "shadow" },
         formatter: (params: any[]) => {
           const p = params[0];
@@ -70,15 +78,15 @@
       xAxis: {
         type: "value",
         max: 100,
-        axisLabel: { color: "#64748B", fontSize: 11, formatter: (v: number) => `${v}%` },
-        splitLine: { lineStyle: { color: "rgba(51,65,85,.5)" } },
+        axisLabel: { color: P.text3, fontSize: 11, formatter: (v: number) => `${v}%` },
+        splitLine: { lineStyle: { color: P.split } },
       },
       yAxis: {
         type: "category",
         data: names,
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: "#94A3B8", fontSize: 12 },
+        axisLabel: { color: P.text2, fontSize: 12 },
       },
       series: [{
         type: "bar",
@@ -94,7 +102,7 @@
         label: {
           show: true,
           position: "right",
-          color: "#94A3B8",
+          color: P.text2,
           fontSize: 12,
           formatter: (p: any) => `${p.value}%`,
         },
@@ -102,18 +110,22 @@
     };
   }
 
-  function buildModelOption(data: CacheRatioItem[]) {
+  function buildModelOption(data: CacheRatioItem[], P: ChartPalette) {
     const sorted = [...data].sort((a, b) => a.cache_ratio - b.cache_ratio);
     const names = sorted.map((d) => d.model || "未知");
     const ratios = sorted.map((d) => Math.round(d.cache_ratio * 1000) / 10);
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         axisPointer: { type: "shadow" },
         formatter: (params: any[]) => {
           const p = params[0];
@@ -128,15 +140,15 @@
       xAxis: {
         type: "value",
         max: 100,
-        axisLabel: { color: "#64748B", fontSize: 11, formatter: (v: number) => `${v}%` },
-        splitLine: { lineStyle: { color: "rgba(51,65,85,.5)" } },
+        axisLabel: { color: P.text3, fontSize: 11, formatter: (v: number) => `${v}%` },
+        splitLine: { lineStyle: { color: P.split } },
       },
       yAxis: {
         type: "category",
         data: names,
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: "#94A3B8", fontSize: 11, width: 140, overflow: "truncate" },
+        axisLabel: { color: P.text2, fontSize: 11, width: 140, overflow: "truncate" },
       },
       series: [{
         type: "bar",
@@ -152,7 +164,7 @@
         label: {
           show: true,
           position: "right",
-          color: "#94A3B8",
+          color: P.text2,
           fontSize: 11,
           formatter: (p: any) => `${p.value}%`,
         },
@@ -160,7 +172,7 @@
     };
   }
 
-  function buildAgentModelOption(data: CacheRatioItem[]) {
+  function buildAgentModelOption(data: CacheRatioItem[], P: ChartPalette) {
     // Group by agent (ascending by name for consistent order)
     const agentGroups = new Map<string, CacheRatioItem[]>();
     for (const item of data) {
@@ -172,7 +184,7 @@
     const agents = [...agentGroups.keys()].sort();
     // Collect unique models across all agents
     const allModels = [...new Set(data.map((d) => d.model || "未知"))].sort();
-    const MODEL_COLORS = ["#6366F1", "#22D3EE", "#F59E0B", "#10B981", "#EC4899", "#8B5CF6", "#F97316"];
+    const MODEL_COLORS = P.series;
 
     const series = allModels.map((modelName, mi) => ({
       name: modelName,
@@ -199,11 +211,15 @@
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         axisPointer: { type: "shadow" },
         formatter: (params: any[]) => {
           const agentName = params[0].axisValue;
@@ -222,7 +238,7 @@
       },
       legend: {
         data: allModels,
-        textStyle: { color: "#94A3B8", fontSize: 11 },
+        textStyle: { color: P.text2, fontSize: 11 },
         top: 0,
         right: 0,
         type: "scroll",
@@ -230,15 +246,15 @@
       grid: { left: "3%", right: "4%", bottom: "3%", top: "14%", containLabel: true },
       xAxis: {
         type: "value",
-        axisLabel: { color: "#64748B", fontSize: 11, formatter: (v: number) => `${v}%` },
-        splitLine: { lineStyle: { color: "rgba(51,65,85,.5)" } },
+        axisLabel: { color: P.text3, fontSize: 11, formatter: (v: number) => `${v}%` },
+        splitLine: { lineStyle: { color: P.split } },
       },
       yAxis: {
         type: "category",
         data: agents,
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: "#94A3B8", fontSize: 12 },
+        axisLabel: { color: P.text2, fontSize: 12 },
       },
       series,
     };
@@ -252,11 +268,11 @@
     }
   }
 
-  function getCurrentOption() {
+  function getCurrentOption(P: ChartPalette) {
     switch (activeTab) {
-      case "agent": return buildAgentOption(byAgent);
-      case "model": return buildModelOption(byModel);
-      case "agent_model": return buildAgentModelOption(byAgentModel);
+      case "agent": return buildAgentOption(byAgent, P);
+      case "model": return buildModelOption(byModel, P);
+      case "agent_model": return buildAgentModelOption(byAgentModel, P);
     }
   }
 
@@ -273,31 +289,47 @@
     return `${Math.max(320, data.length * 44 + 60)}px`;
   }
 
+  let lastDataKey = "";
+  let lastTheme = "";
   $effect(() => {
     if (!chartEl) return;
+    void uiState.view; // keep-alive：视图显示时补初始化/重绘
+    if (chartEl.clientWidth === 0) return; // 隐藏视图不初始化
     if (!chart) {
-      chart = echarts.init(chartEl, "dark");
+      chart = echarts.init(chartEl);
+      lastDataKey = "";
     }
     const data = getCurrentData();
     if (!data?.length) {
       chart.clear();
+      lastDataKey = "";
       return;
     }
-    chart.setOption(getCurrentOption(), true);
+    // 内容相同的 SSE 刷新跳过重建；tab 切换改变 option 结构，计入 key
+    const dataKey = activeTab + "|" + JSON.stringify(data);
+    if (dataKey !== lastDataKey || lastTheme !== themeState.current) {
+      chart.setOption(getCurrentOption(chartPalette()), true);
+      lastDataKey = dataKey;
+      lastTheme = themeState.current;
+    }
     chart.resize();
   });
 
   onMount(() => {
     const handleResize = () => chart?.resize();
     window.addEventListener("resize", handleResize);
+    // 侧栏折叠/容器尺寸变化时自适应（window resize 不触发的场景）
+    const ro = new ResizeObserver(() => chart?.resize());
+    if (chartEl) ro.observe(chartEl);
     return () => {
       window.removeEventListener("resize", handleResize);
+      ro.disconnect();
       chart?.dispose();
     };
   });
 </script>
 
-<div class="chart-card">
+<div class="chart-card" use:tilt={{ max: 1.5 }}>
   <div class="flex items-center justify-between mb-3">
     <h3 class="chart-title mb-0">缓存率分析</h3>
     <div class="tab-group">
@@ -326,7 +358,7 @@
   .tab-group {
     display: flex;
     gap: 2px;
-    background: rgba(51, 65, 85, 0.3);
+    background: rgba(var(--border-rgb), 0.3);
     border-radius: 8px;
     padding: 2px;
   }
@@ -342,12 +374,12 @@
     white-space: nowrap;
   }
   .tab-btn:hover {
-    color: var(--text, #F8FAFC);
-    background: rgba(99, 102, 241, 0.1);
+    color: var(--text);
+    background: rgba(var(--primary-rgb), 0.1);
   }
   .tab-btn.active {
-    color: #F8FAFC;
-    background: var(--primary, #6366F1);
+    color: var(--on-primary);
+    background: var(--primary);
     font-weight: 500;
   }
 </style>

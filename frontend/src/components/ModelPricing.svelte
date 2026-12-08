@@ -25,9 +25,43 @@
   let editingModel: string | null = $state(null);
   let editForm = $state({ input_price: 0, output_price: 0, cache_read_price: 0, cache_write_price: 0 });
   let saveMsg = $state<{ model: string; ok: boolean; text: string } | null>(null);
-  let expanded = $state(false);
+  let expanded = $state(true);
   let refreshing = $state(false);
   let refreshMsg = $state<{ ok: boolean; text: string } | null>(null);
+  let refreshStatus = $state<{
+    last_auto_at?: string;
+    last_manual_at?: string;
+    auto_pending_today?: boolean;
+  } | null>(null);
+
+  function fmtWhen(iso?: string): string {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    } catch {
+      return "";
+    }
+  }
+
+  const statusText = $derived.by(() => {
+    if (!refreshStatus) return "";
+    const last = refreshStatus.last_manual_at || refreshStatus.last_auto_at;
+    const when = fmtWhen(last);
+    if (!refreshStatus.auto_pending_today && refreshStatus.last_manual_at) {
+      return `每日自动更新 · 今日已手动更新（${when}），不再自动`;
+    }
+    return when ? `每日自动更新 · 上次 ${when}` : "每日自动更新";
+  });
+
+  async function loadStatus() {
+    try {
+      const res = await fetchWithTimeout(`${BASE}/pricing/status`);
+      if (res.ok) refreshStatus = await res.json();
+    } catch {
+      // 状态展示可选
+    }
+  }
 
   // 分页状态
   let pageSize = $state(20);
@@ -41,6 +75,10 @@
   );
   let totalPages = $derived(Math.max(1, Math.ceil(filteredData.length / pageSize)));
   let pagedData = $derived(filteredData.slice((currentPage - 1) * pageSize, currentPage * pageSize));
+  // 刷新/搜索后模型数可能变少，页码越界时钳回末页
+  $effect(() => {
+    if (currentPage > totalPages) currentPage = totalPages;
+  });
 
   function changePageSize(size: number) {
     pageSize = size;
@@ -72,13 +110,21 @@
     }
   }
 
+  // 编辑开始时锁定的汇率与原值：编辑期间顶部汇率可能被刷新，
+  // startEdit/saveEdit 必须用同一个汇率换算，否则往返换算篡改价格
+  let editRate = 7.25;
+  let editOriginal: PricingItem | null = null;
+
   function startEdit(item: PricingItem) {
     editingModel = item.model;
+    editRate = usdToCnyRate;
+    editOriginal = item;
+    // CNY 保留 6 位小数：2 位会让低价项（如 ¥0.10/M）往返换算损失 >1%
     editForm = {
-      input_price: +(item.input_price * usdToCnyRate).toFixed(2),
-      output_price: +(item.output_price * usdToCnyRate).toFixed(2),
-      cache_read_price: +(item.cache_read_price * usdToCnyRate).toFixed(2),
-      cache_write_price: +(item.cache_write_price * usdToCnyRate).toFixed(2),
+      input_price: +(item.input_price * editRate).toFixed(6),
+      output_price: +(item.output_price * editRate).toFixed(6),
+      cache_read_price: +(item.cache_read_price * editRate).toFixed(6),
+      cache_write_price: +(item.cache_write_price * editRate).toFixed(6),
     };
     saveMsg = null;
   }
@@ -89,16 +135,23 @@
   }
 
   async function saveEdit(model: string) {
+    const usdForm = {
+      input_price: +(editForm.input_price / editRate).toFixed(6),
+      output_price: +(editForm.output_price / editRate).toFixed(6),
+      cache_read_price: +(editForm.cache_read_price / editRate).toFixed(6),
+      cache_write_price: +(editForm.cache_write_price / editRate).toFixed(6),
+    };
+    // 打开编辑直接保存（未改动）：不提交，避免换算舍入 silently 改价
+    const KEYS = ["input_price", "output_price", "cache_read_price", "cache_write_price"] as const;
+    if (editOriginal && editOriginal.model === model && KEYS.every((k) => Math.abs(usdForm[k] - editOriginal![k]) < 1e-9)) {
+      editingModel = null;
+      saveMsg = { model, ok: true, text: "未改动" };
+      return;
+    }
     saving = model;
     saveMsg = null;
     try {
       const encoded = encodeURIComponent(model);
-      const usdForm = {
-        input_price: +(editForm.input_price / usdToCnyRate).toFixed(6),
-        output_price: +(editForm.output_price / usdToCnyRate).toFixed(6),
-        cache_read_price: +(editForm.cache_read_price / usdToCnyRate).toFixed(6),
-        cache_write_price: +(editForm.cache_write_price / usdToCnyRate).toFixed(6),
-      };
       const res = await fetchWithTimeout(`${BASE}/pricing/${encoded}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -130,8 +183,12 @@
         throw new Error(err.detail || "更新失败");
       }
       const data = await res.json();
-      refreshMsg = { ok: true, text: `已更新 ${data.updated || 0} 个模型的定价` };
+      refreshMsg = {
+        ok: true,
+        text: `已更新 ${data.updated || 0} 个定价 · 新增 ${data.added || 0} · 补齐 ${data.backfilled_records || 0} 条未计价记录`,
+      };
       await loadPricing();
+      await loadStatus();
     } catch (e: any) {
       refreshMsg = { ok: false, text: e.message || "更新失败" };
     } finally {
@@ -149,6 +206,7 @@
 
   onMount(() => {
     loadPricing();
+    loadStatus();
   });
 </script>
 
@@ -177,6 +235,9 @@
             <span class="text-xs {refreshMsg.ok ? 'text-[var(--green)]' : 'text-[var(--red)]'}">
               {refreshMsg.text}
             </span>
+          {/if}
+          {#if statusText}
+            <span class="text-xs text-[var(--text-3)]">{statusText}</span>
           {/if}
           <div class="toolbar-right">
             <div class="search-box">
@@ -286,7 +347,7 @@
     color: var(--text);
   }
   .pricing-header:hover {
-    background: rgba(99, 102, 241, 0.05);
+    background: rgba(var(--primary-rgb), 0.05);
   }
   .chart-title {
     font-size: 14px;
@@ -360,10 +421,10 @@
   }
   .size-btn.active {
     background: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .size-btn:hover:not(.active) {
-    background: rgba(99, 102, 241, 0.08);
+    background: rgba(var(--primary-rgb), 0.08);
     color: var(--text);
   }
   .refresh-btn {
@@ -376,13 +437,13 @@
     cursor: pointer;
     transition: all 0.2s;
     border: 1px solid var(--primary);
-    background: rgba(99, 102, 241, 0.1);
+    background: rgba(var(--primary-rgb), 0.1);
     color: var(--primary);
     font-weight: 500;
   }
   .refresh-btn:hover:not(:disabled) {
     background: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .refresh-btn:disabled {
     opacity: 0.5;
@@ -421,13 +482,13 @@
   td {
     padding: 10px 14px;
     font-size: 13px;
-    border-bottom: 1px solid rgba(51, 65, 85, 0.4);
+    border-bottom: 1px solid rgba(var(--border-rgb), 0.4);
   }
   td.text-right {
     text-align: right;
   }
   tr:hover td {
-    background: rgba(99, 102, 241, 0.06);
+    background: rgba(var(--primary-rgb), 0.06);
   }
   .empty-row {
     text-align: center;
@@ -470,7 +531,7 @@
     transition: opacity 0.2s;
     border: none;
     background: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .save-btn:hover {
     opacity: 0.85;
@@ -522,7 +583,7 @@
   .page-btn.active {
     background: var(--primary);
     border-color: var(--primary);
-    color: #fff;
+    color: var(--on-primary);
   }
   .page-btn:disabled {
     opacity: 0.3;

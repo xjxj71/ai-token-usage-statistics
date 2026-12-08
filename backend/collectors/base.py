@@ -44,6 +44,14 @@ class BaseCollector(ABC):
     async def collect(self) -> Sequence[TokenRecord]:
         ...
 
+    def last_activity_hint(self) -> float | None:
+        """Optional cheap liveness signal (epoch seconds) beyond DB rows.
+
+        Blocking implementations are called via asyncio.to_thread by the
+        status monitor. Default: no extra signal.
+        """
+        return None
+
     def _load_state(self) -> dict:
         data = _read_state_file().get(self.name, {})
         return data if isinstance(data, dict) else {}

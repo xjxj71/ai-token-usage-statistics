@@ -1,4 +1,4 @@
-"""Data retention and backup maintenance.
+"""Data retention, backup maintenance, and runtime app settings.
 
 Retention aggregates raw ``token_usage`` rows older than the cutoff into
 ``usage_daily`` (one row per Shanghai day × agent × model × project) and then
@@ -9,6 +9,12 @@ while the raw-detail tables stay bounded.
 Backups use SQLite's online backup API into ``data/backups/``, keeping the
 newest N files.  A background task runs retention + auto-backup at most once
 every 24 hours.
+
+Runtime app settings (``data/app_settings.json``, defaults ← file ← env)
+also live here: retention/backup knobs plus ``theme`` (theme id shared with
+the desktop widget) and ``widget`` (cards / agents / on_top / window bounds).
+Reads tolerate corrupt values (fall back to defaults); PUT updates are
+strictly validated.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import json
 import logging
 import os
 import re
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,10 +43,25 @@ _BACKUP_NAME_RE = re.compile(r"^token_statistic_\d{8}_\d{6}\.db$")
 # Shanghai-day expression shared with fetch_trend (UTC → +8 → date part)
 _DAY_EXPR = "substr(datetime(replace(substr(timestamp,1,19),'T',' '),'+8 hours'),1,10)"
 
+WIDGET_CARD_IDS = (
+    "today_tokens", "today_cost", "cache_ratio",
+    "request_count", "quota_summary", "agent_top",
+)
+THEME_IDS = ("classic", "obsidian", "daylight", "amber", "neon")
+
+_BOUNDS_KEYS = ("x", "y", "width", "height")
+
 _DEFAULT_APP_SETTINGS: dict = {
     "retention_days": 0,  # 0 = keep raw records forever
     "backup_keep": 10,
     "auto_backup": True,
+    "theme": "amber",
+    "widget": {
+        "cards": ["today_tokens", "today_cost", "cache_ratio", "request_count"],
+        "agents": [],        # 空 = 默认「库里有数据的全部 agent」，由前端解析
+        "on_top": True,
+        "bounds": None,      # {x, y, width, height} 整数，或 None
+    },
 }
 
 _ENV_OVERRIDES = {
@@ -50,12 +72,41 @@ _ENV_OVERRIDES = {
 
 _task: asyncio.Task | None = None
 
+# 串行化设置的读-校验-写：并发 PUT（拖拽 bounds × 切主题 × 设置弹层）
+# 在 to_thread 写盘处让出事件循环，无锁时后写会覆盖先写 → 丢失更新。
+# 所有写者都经同一后端进程的 HTTP 路由，进程内锁足够。
+# Python 3.10+ 的 asyncio.Lock 创建时不绑定 loop，模块级定义安全。
+_settings_lock = asyncio.Lock()
+
 
 # ── App settings (runtime-editable, persisted next to the DB) ───────
 
 
 def _app_settings_path() -> Path:
     return settings.db_path.parent / "app_settings.json"
+
+
+def _write_settings_file(path: Path, data: dict) -> None:
+    """原子替换写盘：同目录 tmp 写入 + os.replace。
+
+    崩溃中途写不能留下截断的 app_settings.json——读路径对损坏 JSON
+    静默回退默认值，等于全部设置丢失。失败时清理 tmp。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=str(path.parent), prefix=".app_settings_", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False))
+            f.flush()
+        os.replace(tmp_path, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _read_app_settings_file() -> dict:
@@ -66,6 +117,74 @@ def _read_app_settings_file() -> dict:
     if not isinstance(data, dict):
         return {}
     return {k: data[k] for k in _DEFAULT_APP_SETTINGS if k in data}
+
+
+def _is_bounds_dict(b) -> bool:
+    """True iff b is {x, y, width, height} with plain ints (bool is an int subclass)."""
+    return isinstance(b, dict) and all(
+        isinstance(b.get(k), int) and not isinstance(b.get(k), bool)
+        for k in _BOUNDS_KEYS
+    )
+
+
+def _sanitize_widget(raw) -> dict:
+    """Tolerant cleanup for values read from disk (corrupt → defaults)."""
+    from backend.collectors.registry import COLLECTORS
+
+    valid_agents = {c.name for c in COLLECTORS}
+    w = dict(_DEFAULT_APP_SETTINGS["widget"])
+    # 无条件重建列表：浅拷贝的 cards/agents 与模块级默认值是同一对象，
+    # 早退分支若直接返回会让调用方原地修改永久污染默认值。
+    w["cards"] = list(w["cards"])
+    w["agents"] = list(w["agents"])
+    if not isinstance(raw, dict):
+        return w
+    if isinstance(raw.get("cards"), list):
+        w["cards"] = [c for c in raw["cards"] if c in WIDGET_CARD_IDS]
+    if isinstance(raw.get("agents"), list):
+        # isinstance 守卫在前：set 成员判断对不可哈希项（dict/list）抛 TypeError
+        w["agents"] = [a for a in raw["agents"] if isinstance(a, str) and a in valid_agents]
+    if isinstance(raw.get("on_top"), bool):
+        w["on_top"] = raw["on_top"]
+    b = raw.get("bounds")
+    if _is_bounds_dict(b):
+        w["bounds"] = {k: b[k] for k in _BOUNDS_KEYS}
+    return w
+
+
+def _validate_widget_update(incoming: dict, current: dict) -> dict:
+    """Strict partial-merge validation for PUT (invalid → ValueError)."""
+    from backend.collectors.registry import COLLECTORS
+
+    valid_agents = {c.name for c in COLLECTORS}
+    unknown = set(incoming) - {"cards", "agents", "on_top", "bounds"}
+    if unknown:
+        raise ValueError(f"unknown widget keys: {sorted(unknown)}")
+    out = dict(current)
+    if "cards" in incoming:
+        cards = incoming["cards"]
+        if not isinstance(cards, list) or any(c not in WIDGET_CARD_IDS for c in cards):
+            raise ValueError(f"cards must be a list of {WIDGET_CARD_IDS}")
+        out["cards"] = list(cards)
+    if "agents" in incoming:
+        agents = incoming["agents"]
+        if not isinstance(agents, list) or any(
+            not isinstance(a, str) or a not in valid_agents for a in agents
+        ):
+            raise ValueError("agents must be a list of registered agent ids")
+        out["agents"] = list(agents)
+    if "on_top" in incoming:
+        if not isinstance(incoming["on_top"], bool):
+            raise ValueError("on_top must be a boolean")
+        out["on_top"] = incoming["on_top"]
+    if "bounds" in incoming:
+        b = incoming["bounds"]
+        if b is not None:
+            if not _is_bounds_dict(b):
+                raise ValueError("bounds must be null or {x,y,width,height} integers")
+            b = {k: b[k] for k in _BOUNDS_KEYS}
+        out["bounds"] = b
+    return out
 
 
 def get_app_settings() -> dict:
@@ -84,34 +203,67 @@ def get_app_settings() -> dict:
                 merged[key] = int(raw)
             except ValueError:
                 logger.warning("Ignoring invalid %s=%r", env_name, raw)
+    if merged.get("theme") not in THEME_IDS:
+        merged["theme"] = _DEFAULT_APP_SETTINGS["theme"]
+    merged["widget"] = _sanitize_widget(merged.get("widget"))
     return merged
 
 
 async def update_app_settings(updates: dict) -> dict:
     """Validate and persist a partial settings update, returning effective values."""
-    current = _read_app_settings_file()
+    async with _settings_lock:
+        current = _read_app_settings_file()
 
-    for key in ("retention_days", "backup_keep"):
-        if key in updates and updates[key] is not None:
-            value = int(updates[key])
-            if value < 0 or (key == "backup_keep" and value < 1):
-                raise ValueError(f"{key} must be a positive integer")
-            current[key] = value
-    if "auto_backup" in updates and updates["auto_backup"] is not None:
-        current["auto_backup"] = bool(updates["auto_backup"])
+        for key in ("retention_days", "backup_keep"):
+            if key in updates and updates[key] is not None:
+                value = int(updates[key])
+                if value < 0 or (key == "backup_keep" and value < 1):
+                    raise ValueError(f"{key} must be a positive integer")
+                current[key] = value
+        if "auto_backup" in updates and updates["auto_backup"] is not None:
+            current["auto_backup"] = bool(updates["auto_backup"])
 
-    path = _app_settings_path()
-    try:
-        await asyncio.to_thread(
-            lambda: (path.parent.mkdir(parents=True, exist_ok=True),
-                     path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8"))
-        )
-    except OSError as e:
-        raise RuntimeError(f"Failed to persist settings: {e}") from e
-    return get_app_settings()
+        if "theme" in updates and updates["theme"] is not None:
+            if updates["theme"] not in THEME_IDS:
+                raise ValueError(f"theme must be one of {THEME_IDS}")
+            current["theme"] = updates["theme"]
+        if "widget" in updates and updates["widget"] is not None:
+            if not isinstance(updates["widget"], dict):
+                raise ValueError("widget must be an object")
+            current["widget"] = _validate_widget_update(
+                updates["widget"], _sanitize_widget(current.get("widget"))
+            )
+
+        path = _app_settings_path()
+        try:
+            await asyncio.to_thread(_write_settings_file, path, current)
+        except OSError as e:
+            raise RuntimeError(f"Failed to persist settings: {e}") from e
+        return get_app_settings()
 
 
 # ── Retention ───────────────────────────────────────────────────
+
+
+# Agents whose stored cost_usd may be the vendor-reported actual spend —
+# archiving must preserve it, not replace it with a list-price computation
+# (same convention as data_migrations.REPORTED_COST_AGENTS, extended to the
+# collectors that prefer actual cost when the source reports one).
+_REPORTED_COST_AGENTS = ("hanako", "hermes", "hermes-win", "openclaw")
+
+# Open Hermes sessions are re-derived from session_marks on every poll: the
+# collector re-upserts ALL their hour rows, including ones older than the
+# cutoff.  Archiving those hours would leave the same usage in both tables
+# (aggregate reads UNION them) → double counting.  Only consolidated final
+# rows (raw_data "ended": true) are safe to archive; hour rows stay raw until
+# the session closes and replace_session collapses them into one final row.
+# Bare column names (no alias): shared by the archive SELECT and the DELETE,
+# and SQLite's DELETE target cannot carry an alias.
+_ARCHIVABLE_WHERE = """
+    timestamp < :cutoff
+    AND NOT (agent IN ('hermes', 'hermes-win')
+             AND COALESCE(raw_data, '') NOT LIKE '%"ended": true%')
+"""
 
 
 async def run_retention(retention_days: int) -> dict:
@@ -122,6 +274,7 @@ async def run_retention(retention_days: int) -> dict:
     cutoff = (datetime.now(UTC) - timedelta(days=retention_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     db = await db_module.get_db()
 
+    reported = ",".join(f"'{a}'" for a in _REPORTED_COST_AGENTS)
     archive_sql = f"""
         INSERT INTO usage_daily
             (date, agent, model, project,
@@ -132,15 +285,18 @@ async def run_retention(retention_days: int) -> dict:
                SUM(t.cache_read_tokens), SUM(t.cache_write_tokens),
                SUM(t.reasoning_tokens),
                SUM(
-                   t.input_tokens      * COALESCE(p.input_price, 0)      / 1000000.0 +
-                   t.output_tokens     * COALESCE(p.output_price, 0)     / 1000000.0 +
-                   t.cache_read_tokens * COALESCE(p.cache_read_price, 0) / 1000000.0 +
-                   t.cache_write_tokens* COALESCE(p.cache_write_price,0) / 1000000.0
+                   CASE WHEN t.agent IN ({reported}) THEN t.cost_usd
+                   ELSE (
+                       t.input_tokens      * COALESCE(p.input_price, 0)      +
+                       t.output_tokens     * COALESCE(p.output_price, 0)     +
+                       t.cache_read_tokens * COALESCE(p.cache_read_price, 0) +
+                       t.cache_write_tokens* COALESCE(p.cache_write_price,0)
+                   ) / 1000000.0 END
                ),
                COUNT(*)
         FROM token_usage t
         LEFT JOIN model_pricing p ON t.model = p.model
-        WHERE t.timestamp < ?
+        WHERE {_ARCHIVABLE_WHERE}
         GROUP BY 1, t.agent, t.model, t.project
         ON CONFLICT(date, agent, model, project) DO UPDATE SET
             input_tokens       = input_tokens       + excluded.input_tokens,
@@ -151,10 +307,14 @@ async def run_retention(retention_days: int) -> dict:
             cost_usd           = cost_usd           + excluded.cost_usd,
             call_count         = call_count         + excluded.call_count
     """
-    archive_cur = await db.execute(archive_sql, (cutoff,))
+    archive_cur = await db.execute(archive_sql, {"cutoff": cutoff})
     archived = archive_cur.rowcount or 0
 
-    delete_cur = await db.execute("DELETE FROM token_usage WHERE timestamp < ?", (cutoff,))
+    # Delete exactly what was archived — the same guard, or open-session
+    # hour rows would be dropped without being aggregated (data loss).
+    delete_cur = await db.execute(
+        f"DELETE FROM token_usage WHERE {_ARCHIVABLE_WHERE}", {"cutoff": cutoff}
+    )
     deleted = delete_cur.rowcount or 0
     await db.commit()
 

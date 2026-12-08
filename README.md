@@ -12,15 +12,15 @@
 
 ## 功能特性
 
-- **多 Agent 支持**：采集 Claude Code、Hermes（WSL + Windows）、OpenClaw、OpenClaude、MimoCode、OpenCode、ZCode 的 Token 用量
+- **多 Agent 支持**：采集 Claude Code、Hermes（WSL + Windows）、OpenClaw、OpenClaude、MimoCode、OpenCode、ZCode、Codex、Qoder（国际版）的 Token 用量
 - **实时仪表盘**：基于 SSE 推送更新，无需刷新页面
-- **项目维度分析**：按工作目录统计各项目（repo）的 Token 消耗与费用，支持项目筛选（数据来自 claude-code / openclaude / zcode 的会话目录）
-- **思考 Token 统计**：单独统计推理模型的思考（reasoning）Token，覆盖 zcode / opencode / mimocode
+- **项目维度分析**：按工作目录统计各项目（repo）的 Token 消耗与费用，支持项目筛选（数据来自 claude-code / openclaude / zcode / codex / qoder 的会话目录）
+- **思考 Token 统计**：单独统计推理模型的思考（reasoning）Token，覆盖 zcode / opencode / mimocode / codex
 - **会话明细钻取**：会话级汇总列表，点击行内展开查看该会话的每条请求明细
 - **环比对比**：统计卡展示较上一周期（今日→昨日同时段、7 天→前 7 天）的涨跌
 - **用量报告**：一键生成日报/周报（消耗概览、Top Agent/模型/项目、套餐余量），支持复制 Markdown
-- **套餐余量监控**：实时查询智谱 GLM Coding Plan、小米 MiMo Token Plan 的剩余用量（需提供浏览器 Cookie / Session Token）
-- **费用估算**：内置各模型定价（YAML 配置，支持热更新），自动计算使用成本
+- **套餐余量监控**：实时查询智谱 GLM Coding Plan、小米 MiMo Token Plan 的剩余用量（需提供浏览器 Cookie / Session Token），以及阿里云百炼 Token Plan 团队版各席位的额度与重置时间（需管理员提供阿里云 AccessKey）；卡片底部展示各模型的消耗倍率（抵扣系数/消耗倍率及非高峰折扣、生效时段），模型与倍率自动从官方文档中心同步最新数据
+- **费用估算**：按定价表自动计算使用成本——定价表可在前端编辑、可一键从 OpenRouter 刷新，对新入库的记录即时生效；内置默认价来自 `config/model_pricing.yaml`（GLM、MiMo 等为官方价，已下线或官方未公布的条目为标注过的估算值）
 - **人民币显示**：所有费用以人民币（¥）显示，汇率支持自动获取（含刷新按钮），支持一键从 OpenRouter 获取最新定价
 - **数据管理**：明细保留策略（超期数据先按天聚合归档再删除，趋势与汇总历史永久保留）+ SQLite 自动/手动备份
 - **丰富图表**：Agent Token 对比图、Agent 消耗占比饼图、模型/项目分布条形图、缓存命中率分析（ECharts）
@@ -53,6 +53,8 @@ Windows 原生 或 WSL 内运行
                              │  MimoCode (用户)        │
                              │  OpenCode (用户)        │
                              │  ZCode (用户)           │
+                             │  Codex (用户)           │
+                             │  Qoder (用户)           │
                              └────────────────────────┘
 ```
 
@@ -124,8 +126,12 @@ npm run build      # 生产构建（由 FastAPI 托管）
 | `TOKEN_STAT_AUTO_BACKUP` | `true` | 是否每日自动备份到 `data/backups/` |
 | `TOKEN_STAT_ZHIPU_SESSION_TOKEN` | — | 智谱 Coding Plan 的 Session Token |
 | `TOKEN_STAT_XIAOMI_COOKIE` | — | 小米 MiMo Token Plan 的完整 Cookie |
+| `TOKEN_STAT_BAILIAN_ACCESS_KEY_ID` | — | 阿里云百炼 Token Plan 的 AccessKey ID |
+| `TOKEN_STAT_BAILIAN_ACCESS_KEY_SECRET` | — | 阿里云百炼 Token Plan 的 AccessKey Secret |
 
-> **套餐凭据配置**：智谱/小米的凭据也可写在 `config/quota_providers.yaml`（从 [`config/quota_providers.example.yaml`](config/quota_providers.example.yaml) 复制模板填写）。该文件包含敏感凭据，已被 `.gitignore` 忽略，**切勿提交到仓库**。
+> **套餐凭据配置**：智谱/小米/百炼的凭据也可写在 `config/quota_providers.yaml`（从 [`config/quota_providers.example.yaml`](config/quota_providers.example.yaml) 复制模板填写），或直接在前端"套餐余量监控 → 设置"面板填写。该文件包含敏感凭据，已被 `.gitignore` 忽略，**切勿提交到仓库**。
+>
+> **百炼 AccessKey 获取**：查询团队版席位额度走阿里云官方 OpenAPI（AK/SK 签名），需由**管理员**在主账号下创建 RAM 子用户并生成 AccessKey（建议仅授予百炼只读权限）。AK 为长期凭证，一次配置后无需重复提供；管理员可随时禁用该 AK 收回授权。
 
 ### 数据源路径
 
@@ -139,6 +145,8 @@ npm run build      # 生产构建（由 FastAPI 托管）
 | MimoCode | mimocode.db (SQLite) | — | `~/.local/share/mimocode/mimocode.db`（Windows 本地，直接读取） |
 | OpenCode | opencode.db (SQLite) | — | `~/.local/share/opencode/opencode.db`（Windows 本地，直接读取） |
 | ZCode | db.sqlite (SQLite) | — | `~/.zcode/cli/db/db.sqlite`（Windows 本地，快照后读取） |
+| Codex | session JSONL | — | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（Windows 本地，直接读取） |
+| Qoder（国际版） | qodercli.log + 会话 JSONL | — | `~/.qoder/logs/runs/*/qodercli.log`、`~/.qoder/projects/**/*.jsonl`（Windows 本地，直接读取） |
 
 > **权限说明**：Hermes（WSL）和 OpenClaw 的数据在 `/root/` 下（权限 700），WSL 默认用户 `claude` 无法通过 UNC 访问。采集器会在每次采集前通过 `wsl_copy_to_tmp()` 将文件复制到 `/tmp/`（chmod 644），然后读取副本。Windows 部署时用 `wsl.exe -u root -- cp` 执行复制；WSL 内测试时直接用 `shutil.copy2`。Claude Code 的数据在 `claude` 用户目录下，无权限问题。Hermes（Windows）的数据在 `%LOCALAPPDATA%` 下，当前用户直接可读。
 
@@ -151,6 +159,8 @@ npm run build      # 生产构建（由 FastAPI 托管）
 - **MimoCode**：无需配置。采集器读取 `~/.local/share/mimocode/mimocode.db` SQLite 数据库，从 `message` 表提取 assistant 消息的 token 使用数据。
 - **OpenCode**：无需配置。采集器读取 `~/.local/share/opencode/opencode.db` SQLite 数据库，数据格式与 MimoCode 相同（MiMoCode 是 OpenCode 的 fork）。
 - **ZCode**：无需配置。采集器读取 `~/.zcode/cli/db/db.sqlite` 的 `model_usage` 表（每次模型请求一行，token 字段完整）。数据库为 WAL 模式且被 ZCode 持续写入，采集时会先复制主库 + WAL 副本再查询；进行中的请求在完成后自动补收。
+- **Codex**：无需配置。采集器扫描 `~/.codex/sessions/` 下按日期分目录的 rollout JSONL，读取每次响应的 `token_usage_record`（旧版 CLI 兜底解析 `token_count` 事件）。Codex 的 `cached_input_tokens` 计在 `input_tokens` 内（OpenAI 口径），入库时拆分为未缓存输入 + 缓存读取；`reasoning_output_tokens` 记入思考 Token。
+- **Qoder（国际版）**：无需配置。采集器读取 `~/.qoder/`（国际版数据根目录；国内版在 `~/.qoder-cn`，暂不支持）下两类本地文件：① 运行日志 `logs/runs/*/qodercli.log` 中 `[permission-check]` 工具权限检查的上下文转储——其中的 assistant 消息携带每次模型请求的 `message.usage`（按消息 uuid 去重）；② 会话转录 `projects/**/*.jsonl` 中压缩（compact）事件的 `compactUsage`，并从转录建立会话→工作目录映射用于项目归属。Qoder 的 `input_tokens` 为含缓存的提示词总量（OpenAI 口径），入库时拆分为未缓存输入 + 缓存读取 + 缓存写入。已知盲区：转录落盘时会剥离 `message.usage`，`turn.finished` 事件的 token 字段在当前版本恒为 0（未计入，避免与逐请求记录重复）；纯对话无工具调用的请求若未触发权限检查则本地无明文用量可采。
 
 详见 [Agent 配置指南](docs/agent-setup-guide.md)。
 
@@ -214,7 +224,7 @@ ai-token-usage-statistics/
 │   ├── collectors/          # 各 Agent 数据采集器
 │   ├── db/                  # SQLite 连接、表结构与迁移
 │   ├── pricing/             # 模型定价与费用计算
-│   └── quota/               # 套餐余量监控（Zhipu、Xiaomi）
+│   └── quota/               # 套餐余量监控（Zhipu、Xiaomi、Bailian）
 ├── frontend/
 │   └── src/
 │       ├── App.svelte       # 主应用组件
@@ -236,7 +246,7 @@ ai-token-usage-statistics/
 
 ### 安全提示
 
-- `config/quota_providers.yaml` 含上游会话凭据，已被 `.gitignore` 忽略，**切勿提交**。若曾提交过该文件，请立即轮换智谱 / 小米凭据，并视情况清理 git 历史。
+- `config/quota_providers.yaml` 含上游会话凭据，已被 `.gitignore` 忽略，**切勿提交**。若曾提交过该文件，请立即轮换智谱 / 小米凭据、禁用相关阿里云 AccessKey，并视情况清理 git 历史。
 - 默认只监听 `127.0.0.1`。若绑定到 `0.0.0.0` 或放在反向代理后，请设置 `TOKEN_STAT_API_KEY`，并为写入类接口与备份下载启用鉴权。
 
 ## 测试
@@ -251,6 +261,28 @@ pytest -q
 # 代码检查
 ruff check backend/ tests/
 ```
+
+## 桌面版（Windows exe）
+
+开发版与打包版共用 `backend/paths.py` 路径层：
+
+| 模式 | 数据 / 配置 |
+|------|-------------|
+| 开发（仓库） | `<repo>/data`、`<repo>/config` |
+| 安装版 | `%APPDATA%\ai-token-usage\{data,config}` |
+| 绿色版（exe 旁放 `portable.flag`） | `<exe目录>\{data,config}` |
+
+构建（仅 Windows）：
+
+```bash
+# 依赖：Node/npm、Python venv（pip install -e ".[dev]"）、Inno Setup（iscc，可选）
+python build/build_exe.py
+# 产物：build/dist/ai-token-usage/  与  build/output/AI-Token-Usage-Setup-<ver>.exe
+```
+
+运行 `ai-token-usage.exe` 后托盘驻留，浏览器自动打开面板；右键退出完全退出。  
+无 WSL 或发行版未运行时服务可启动，用量采集为空。安装包未签名，SmartScreen 首次需「更多信息 → 仍要运行」。  
+详细规格见 [docs/exe-packaging-plan.md](docs/exe-packaging-plan.md)。
 
 ## 许可证
 

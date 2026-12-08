@@ -11,6 +11,7 @@ Out:  assets/icon-previews/variant-{a,b,c}.png, preview-sheet.png
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -116,7 +117,18 @@ def downscale(img: Image.Image, size: int) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
-def main() -> None:
+def export_build_assets(master: Image.Image) -> None:
+    """Write multi-size app.ico and tray PNG used by packaging."""
+    assets = Path(__file__).resolve().parent
+    ico_path = assets / "app.ico"
+    sizes = [(256, 256), (48, 48), (32, 32), (16, 16)]
+    master.save(ico_path, format="ICO", sizes=sizes)
+    downscale(master, 32).save(assets / "tray-32.png")
+    print(f"wrote {ico_path} and {assets / 'tray-32.png'}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = list(sys.argv[1:] if argv is None else argv)
     OUT.mkdir(parents=True, exist_ok=True)
     renders = {}
     for key, fn in VARIANTS.items():
@@ -125,14 +137,13 @@ def main() -> None:
         downscale(master, 256).save(OUT / f"variant-{key}.png")
 
     # Preview sheet: each variant's 256 render + 48/32/16 actual sizes + 3x zoom of 16px
-    pad, label_h = 40, 0
+    pad = 40
     cell_w = 256 + 3 * (64 + 16) + 2 * 48 + pad * 2
     cell_h = 256 + pad * 2
     sheet = Image.new("RGBA", (cell_w * 3 + pad * 2, cell_h + pad), (24, 30, 46, 255))
     d = ImageDraw.Draw(sheet)
     x = pad
-    for key in renders:
-        master = renders[key]
+    for key, master in renders.items():
         sheet.paste(downscale(master, 256), (x, pad), downscale(master, 256))
         cx = x + 256 + 24
         for size in (48, 32, 16):
@@ -145,6 +156,9 @@ def main() -> None:
         x += cell_w + pad
     sheet.save(OUT / "preview-sheet.png")
     print(f"written to {OUT}")
+
+    if "--export-build-assets" in argv:
+        export_build_assets(renders["a"])
 
 
 if __name__ == "__main__":

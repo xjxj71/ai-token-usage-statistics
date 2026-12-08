@@ -3,6 +3,10 @@
   import * as echarts from "echarts";
   import type { BreakdownItem } from "../types";
   import { escapeHtml } from "../utils/escape";
+  import { chartPalette, type ChartPalette } from "../theme.svelte.ts";
+  import { themeState } from "../theme.svelte.ts";
+  import { uiState } from "../ui.svelte.ts";
+  import { tilt } from "../motion";
 
   interface Props {
     breakdown: BreakdownItem[];
@@ -12,8 +16,6 @@
 
   let chartEl: HTMLDivElement | undefined = $state();
   let chart: any = null;
-
-  const COLORS = ["#6366F1", "#22D3EE", "#F59E0B"];
 
   function fmt(n: number): string {
     if (n >= 1e8) return (n / 1e8).toFixed(2) + " 亿";
@@ -28,16 +30,20 @@
     return String(v);
   }
 
-  function buildOption(data: BreakdownItem[]) {
+  function buildOption(data: BreakdownItem[], P: ChartPalette) {
     const agents = [...new Set(data.map((d) => d.agent))];
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "axis",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         axisPointer: { type: "shadow" },
         formatter: (params: any[]) => {
           let html = `<b>${escapeHtml(params[0].axisValue)}</b><br/>`;
@@ -52,7 +58,7 @@
       },
       legend: {
         data: ["输入 Token", "输出 Token", "缓存 Token"],
-        textStyle: { color: "#94A3B8", fontSize: 11 },
+        textStyle: { color: P.text2, fontSize: 11 },
         top: 0,
         right: 0,
       },
@@ -60,15 +66,15 @@
       xAxis: {
         type: "category",
         data: data.map((d) => d.model ? `${d.agent} / ${d.model}` : d.agent),
-        axisLine: { lineStyle: { color: "#334155" } },
+        axisLine: { lineStyle: { color: P.axis } },
         axisTick: { show: false },
         // 类目少时水平展示，多时才旋转避让
-        axisLabel: { color: "#64748B", fontSize: 11, rotate: data.length > 6 ? 30 : 0, hideOverlap: true },
+        axisLabel: { color: P.text3, fontSize: 11, rotate: data.length > 6 ? 30 : 0, hideOverlap: true },
       },
       yAxis: {
         type: "value",
-        axisLabel: { color: "#64748B", fontSize: 11, formatter: fmtAxis },
-        splitLine: { lineStyle: { color: "rgba(51,65,85,.5)" } },
+        axisLabel: { color: P.text3, fontSize: 11, formatter: fmtAxis },
+        splitLine: { lineStyle: { color: P.split } },
       },
       series: [
         {
@@ -76,7 +82,7 @@
           type: "bar",
           stack: "tokens",
           data: data.map((d) => d.input_tokens),
-          itemStyle: { color: COLORS[0], borderRadius: [0, 0, 0, 0] },
+          itemStyle: { color: P.stackInput, borderRadius: [0, 0, 0, 0] },
           barWidth: "40%",
           barMaxWidth: 48,
         },
@@ -85,42 +91,60 @@
           type: "bar",
           stack: "tokens",
           data: data.map((d) => d.output_tokens),
-          itemStyle: { color: COLORS[1] },
+          itemStyle: { color: P.stackOutput },
         },
         {
           name: "缓存 Token",
           type: "bar",
           stack: "tokens",
           data: data.map((d) => d.cache_read_tokens + d.cache_write_tokens),
-          itemStyle: { color: COLORS[2], borderRadius: [4, 4, 0, 0] },
+          itemStyle: { color: P.stackCache, borderRadius: [4, 4, 0, 0] },
         },
       ],
     };
   }
 
+  let lastDataKey = "";
+  let lastTheme = "";
   $effect(() => {
     if (!chartEl) return;
+    void uiState.view; // keep-alive：视图显示时补初始化/重绘
+    if (chartEl.clientWidth === 0) return; // 隐藏视图不初始化
     if (!chart) {
-      chart = echarts.init(chartEl, "dark");
+      chart = echarts.init(chartEl);
+      lastDataKey = "";
     }
     if (!breakdown?.length) {
       chart.clear();
+      lastDataKey = "";
       return;
     }
-    chart.setOption(buildOption(breakdown), true);
+    // 内容相同的 SSE 刷新跳过重建（避免 notMerge 全量重绘 + 动画重放）
+    const dataKey = JSON.stringify(breakdown);
+    if (dataKey !== lastDataKey || lastTheme !== themeState.current) {
+      chart.setOption(buildOption(breakdown, chartPalette()), true);
+      lastDataKey = dataKey;
+      lastTheme = themeState.current;
+    } else {
+      chart.resize();
+    }
   });
 
   onMount(() => {
     const handleResize = () => chart?.resize();
     window.addEventListener("resize", handleResize);
+    // 侧栏折叠/容器尺寸变化时自适应（window resize 不触发的场景）
+    const ro = new ResizeObserver(() => chart?.resize());
+    if (chartEl) ro.observe(chartEl);
     return () => {
       window.removeEventListener("resize", handleResize);
+      ro.disconnect();
       chart?.dispose();
     };
   });
 </script>
 
-<div class="chart-card">
+<div class="chart-card" use:tilt={{ max: 1.5 }}>
   <h3 class="chart-title">Agent Token 对比（堆叠柱状图）</h3>
   <div bind:this={chartEl} class="chart-body" style="height:320px;"></div>
 </div>

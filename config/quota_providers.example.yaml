@@ -8,12 +8,16 @@
 #   TOKEN_STAT_ZHIPU_PLAN_TYPE       → zhipu.plan_type
 #   TOKEN_STAT_XIAOMI_COOKIE         → xiaomi.session_token
 #   TOKEN_STAT_XIAOMI_PLAN_TYPE      → xiaomi.plan_type
+#   TOKEN_STAT_BAILIAN_ACCESS_KEY_ID     → bailian.access_key_id
+#   TOKEN_STAT_BAILIAN_ACCESS_KEY_SECRET → bailian.access_key_secret
 
 providers:
   zhipu:
     # 智谱 GLM Coding Plan，session_token 从 bigmodel.cn 登录后的 Cookie 中获取
     enabled: false
     plan_type: pro  # lite / pro / max
+    # 套餐制式：auto（默认，按用量接口自动识别）/ credits（新版积分制）/ prompts（历史 V2 制）
+    plan_mode: auto
     session_token: "YOUR_ZHIPU_SESSION_TOKEN"
 
   xiaomi:
@@ -21,3 +25,12 @@ providers:
     enabled: false
     plan_type: standard
     session_token: "YOUR_XIAOMI_COOKIE"
+
+  bailian:
+    # 阿里云百炼 Token Plan（团队版）。AccessKey 由管理员在主账号下创建
+    # RAM 只读子用户生成（建议仅授予百炼只读权限），一次配置长期可用。
+    enabled: false
+    access_key_id: "YOUR_ALIYUN_ACCESS_KEY_ID"
+    access_key_secret: "YOUR_ALIYUN_ACCESS_KEY_SECRET"
+    # 地域：cn-beijing（默认，国内站）/ ap-southeast-1（国际站）
+    region: cn-beijing

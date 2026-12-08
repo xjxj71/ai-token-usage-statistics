@@ -1,6 +1,6 @@
 [project]
 name = "ai-token-usage-statistics"
-version = "0.1.0"
+version = "0.1.18"
 description = "Monitor and visualize token consumption of AI coding agents in WSL"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,10 @@ dependencies = [
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
     "pyyaml>=6.0",
+    "pystray>=0.19.5",
+    "pillow>=10.0.0",
+    "pywebview>=5.0",
+    "psutil>=5.9",
 ]
 
 [project.optional-dependencies]
@@ -18,6 +22,7 @@ dev = [
     "pytest-asyncio>=0.24.0",
     "httpx>=0.28.0",
     "ruff>=0.8.0",
+    "pyinstaller>=6.0.0",
 ]
 
 [tool.setuptools.packages.find]

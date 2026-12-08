@@ -19,6 +19,10 @@ _MS_EPOCH_THRESHOLD = 1e12
 def parse_timestamp(ts: str | float) -> datetime:
     """Parse a timestamp — handles ISO strings, second/millisecond epoch ints.
 
+    Always returns an **aware** datetime (naive ISO strings are read as UTC):
+    a single naive value would otherwise raise TypeError when compared against
+    the aware watermark, and that exception escapes the per-file OSError guard
+    — stalling the collector on the same poison line every poll, forever.
     Falls back to epoch on failure with a warning log.
     """
     if isinstance(ts, (int, float)):
@@ -26,7 +30,8 @@ def parse_timestamp(ts: str | float) -> datetime:
             ts = ts / 1000.0
         return datetime.fromtimestamp(ts, tz=UTC)
     try:
-        return datetime.fromisoformat(str(ts))
+        dt = datetime.fromisoformat(str(ts))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
     except (ValueError, TypeError):
         logger.debug("Failed to parse timestamp: %s", ts)
         return datetime(1970, 1, 1, tzinfo=UTC)
@@ -135,7 +140,11 @@ def scan_jsonl_directory(
     """
     records: list[TokenRecord] = []
     max_ts_str = ""
-    new_positions: dict[str, int] = {}
+    max_dt: datetime | None = None
+    # Carry untouched files' watermarks forward: the caller replaces the whole
+    # state map, so a consumed-and-skipped file would otherwise drop out and
+    # be re-read from byte 0 on its next growth.
+    new_positions: dict[str, int] = dict(file_positions)
 
     jsonl_files = sorted(projects_dir.rglob("*.jsonl"))
     logger.debug("%s: scanning %d jsonl files", agent_name, len(jsonl_files))
@@ -153,12 +162,31 @@ def scan_jsonl_directory(
         if start_pos > file_size:
             start_pos = 0
 
+        # Nothing appended since last poll — skip the open entirely.
+        # Hundreds of idle session files × every 5s poll over \\wsl$ UNC
+        # is a lot of cross-VM file opens for zero new data.
+        if start_pos == file_size:
+            continue
+
         try:
-            with open(fpath, "r", encoding="utf-8") as f:
+            # Binary mode on purpose: text-mode positions are opaque cookies
+            # that never compare against st_size (truncation detection always
+            # fired) and tell() is forbidden during iteration. Binary
+            # readline keeps tell() a plain byte offset.
+            with open(fpath, "rb") as f:
                 if start_pos > 0:
                     f.seek(start_pos)
 
-                for _line_no, line in enumerate(f, 1):
+                while True:
+                    raw_line = f.readline()
+                    if not raw_line:
+                        break
+                    if not raw_line.endswith(b"\n"):
+                        # Writer is mid-append; pick the tail up next cycle.
+                        break
+                    new_positions[rel_key] = f.tell()
+                    line = raw_line.decode("utf-8", errors="replace")
+
                     data = parse_jsonl_line(line)
                     if data is None:
                         continue
@@ -171,11 +199,9 @@ def scan_jsonl_directory(
                     record = build_token_record(data, agent_name, include_metadata)
                     if record is not None:
                         records.append(record)
-                        if not max_ts_str or ts_dt > parse_timestamp(max_ts_str):
+                        if max_dt is None or ts_dt > max_dt:
+                            max_dt = ts_dt
                             max_ts_str = ts
-
-                # Record current position for incremental reads
-                new_positions[rel_key] = f.tell()
 
         except OSError as e:
             logger.warning("%s: failed to read %s: %s", agent_name, fpath, e)

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime
+from typing import Any
 
 import aiosqlite
 
@@ -59,6 +60,61 @@ class TokenRecord:
     cost_usd: float = 0.0
     raw_data: str = ""
     id: int | None = None
+    # Upsert-only flag: replace every row of (agent, session_id) with this one.
+    replace_session: bool = False
+
+
+# ``token_usage`` 的行在所有采集器之间口径统一，任何按行求和的统计都直接可比：
+#
+# * ``input_tokens`` 恒为「未命中缓存」的输入，缓存读/写各归各列。zcode 源库的
+#   ``input_tokens`` 是含缓存读取的完整提示词长度，采集器入库前已换算。
+# * 每一行都是真实增量，不是会话累计快照。Hermes 源库存的是会话累计值，采集器
+#   为进行中的会话按小时写增量、会话结束时合并成一行总量。
+#
+# 2026-11-25 之前入库的行不符合上述约定，由 user_version=2 的数据迁移
+# （backend/db/data_migrations.py）一次性归一。
+
+
+async def window_usage_rows(
+    db: aiosqlite.Connection,
+    model_like: str,
+    since: str,
+    exclude_agents: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Per-(agent, model) token totals for ``[since, now)``.
+
+    ``input`` is the cache-miss input only; every field is a true increment.
+    """
+    excluded = ""
+    params: dict[str, Any] = {"model_like": model_like, "since": since}
+    if exclude_agents:
+        excluded = " AND agent NOT IN ({})".format(
+            ",".join(f":ex{i}" for i in range(len(exclude_agents)))
+        )
+        params.update({f"ex{i}": a for i, a in enumerate(exclude_agents)})
+
+    rows = await db.execute_fetchall(
+        f"""
+        SELECT agent, model,
+               SUM(input_tokens), SUM(cache_read_tokens),
+               SUM(cache_write_tokens), SUM(output_tokens)
+        FROM token_usage
+        WHERE model LIKE :model_like AND timestamp >= :since{excluded}
+        GROUP BY agent, model
+        """,
+        params,
+    )
+    return [
+        {
+            "agent": r["agent"] or "",
+            "model": r["model"] or "",
+            "input": float(r[2] or 0),
+            "cache_read": float(r[3] or 0),
+            "cache_write": float(r[4] or 0),
+            "output": float(r[5] or 0),
+        }
+        for r in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -108,12 +164,13 @@ async def _ensure_models_in_pricing(db: aiosqlite.Connection, models: set[str]) 
                     prices.get("cache_read", 0) if prices else 0.0,
                     prices.get("cache_write", 0) if prices else 0.0,
                     now,
+                    "seed",
                 )
             )
         await db.executemany(
             """INSERT INTO model_pricing
-               (model, input_price, output_price, cache_read_price, cache_write_price, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               (model, input_price, output_price, cache_read_price, cache_write_price, updated_at, price_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             insert_rows,
         )
         logger.info("Auto-detected new models added to pricing: %s", ", ".join(sorted(new_models)))
@@ -147,15 +204,30 @@ async def insert_records(db: aiosqlite.Connection, records: Sequence[TokenRecord
 async def upsert_records(db: aiosqlite.Connection, records: Sequence[TokenRecord]) -> None:
     """Insert new records or update existing ones.
 
-    For collectors that track cumulative session-level data (e.g. Hermes),
-    the same (timestamp, agent, session_id, model) row gets updated each
-    poll cycle with the latest token counts until the session closes.
+    The same (timestamp, agent, session_id, model) row gets updated with the
+    latest values on each poll.  A record flagged ``replace_session`` (a
+    Hermes session that just closed) first drops every existing row of that
+    session, so the final total replaces the hourly rows.
+
+    The DO UPDATE carries a no-op guard: a row whose token/cost/project values
+    are unchanged is not rewritten (Hermes re-emits an open session's earlier
+    hour rows on every poll).  ``raw_data`` is deliberately left out of the
+    guard — its ``last_seen`` stamp changes every poll but has no readers, so
+    a stamp-only difference must not cause a WAL write.  This also keeps
+    ``db.total_changes`` meaningful for change-driven SSE notifications.
     """
     if not records:
         return
     # Normalize model names to lowercase
     normalized = [dataclass_replace(r, model=r.model.lower()) if r.model != r.model.lower() else r for r in records]
     await _ensure_models_in_pricing(db, {r.model for r in normalized})
+    replaced = sorted(
+        {(r.agent, r.session_id) for r in normalized if r.replace_session and r.session_id}
+    )
+    if replaced:
+        await db.executemany(
+            "DELETE FROM token_usage WHERE agent = ? AND session_id = ?", replaced
+        )
     await db.executemany(
         """INSERT INTO token_usage
                (timestamp, agent, model, session_id, project,
@@ -170,7 +242,14 @@ async def upsert_records(db: aiosqlite.Connection, records: Sequence[TokenRecord
                 reasoning_tokens     = excluded.reasoning_tokens,
                 cost_usd             = excluded.cost_usd,
                 raw_data             = excluded.raw_data,
-                project              = excluded.project""",
+                project              = excluded.project
+           WHERE input_tokens       IS NOT excluded.input_tokens
+              OR output_tokens      IS NOT excluded.output_tokens
+              OR cache_read_tokens  IS NOT excluded.cache_read_tokens
+              OR cache_write_tokens IS NOT excluded.cache_write_tokens
+              OR reasoning_tokens   IS NOT excluded.reasoning_tokens
+              OR cost_usd           IS NOT excluded.cost_usd
+              OR project            IS NOT excluded.project""",
         [
             (
                 r.timestamp, r.agent, r.model, r.session_id, r.project,

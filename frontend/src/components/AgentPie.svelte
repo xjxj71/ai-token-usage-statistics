@@ -3,17 +3,21 @@
   import * as echarts from "echarts";
   import type { BreakdownItem } from "../types";
   import { escapeHtml } from "../utils/escape";
+  import { chartPalette, agentColor, type ChartPalette } from "../theme.svelte.ts";
+  import { themeState } from "../theme.svelte.ts";
+  import { uiState } from "../ui.svelte.ts";
+  import { tilt } from "../motion";
 
   interface Props {
     breakdown: BreakdownItem[];
+    /** 窄容器：隐藏外置标签（下方图例已足够），避免截断 */
+    compact?: boolean;
   }
 
-  let { breakdown }: Props = $props();
+  let { breakdown, compact = false }: Props = $props();
 
   let chartEl: HTMLDivElement | undefined = $state();
   let chart: any = null;
-
-  const COLORS = ["#6366F1", "#8B5CF6", "#10B981", "#F59E0B", "#EC4899", "#22D3EE"];
 
   function fmt(n: number): string {
     if (n >= 1e8) return (n / 1e8).toFixed(2) + " 亿";
@@ -21,19 +25,24 @@
     return n.toLocaleString();
   }
 
-  function buildOption(data: BreakdownItem[]) {
-    const pieData = data.map((d) => ({
+  function buildOption(data: BreakdownItem[], P: ChartPalette) {
+    const pieData = data.map((d, i) => ({
       name: d.agent || "未知",
       value: d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_write_tokens,
+      itemStyle: { color: agentColor(d.agent || "") || P.series[i % P.series.length] },
     }));
 
     return {
       backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
       tooltip: {
         trigger: "item",
-        backgroundColor: "#1E293B",
-        borderColor: "#334155",
-        textStyle: { color: "#F8FAFC", fontSize: 12 },
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
         formatter: (params: any) => {
           const val = params.value as number;
           return `<b>${escapeHtml(params.name)}</b><br/>`
@@ -44,7 +53,7 @@
       legend: {
         orient: "horizontal",
         bottom: 0,
-        textStyle: { color: "#94A3B8", fontSize: 11 },
+        textStyle: { color: P.text2, fontSize: 11 },
       },
       series: [
         {
@@ -55,12 +64,12 @@
           avoidLabelOverlap: true,
           itemStyle: {
             borderRadius: 6,
-            borderColor: "#1E293B",
+            borderColor: P.card,
             borderWidth: 2,
           },
           label: {
-            show: true,
-            color: "#94A3B8",
+            show: !compact,
+            color: P.text2,
             fontSize: 11,
             formatter: (params: any) => {
               return `${params.name}\n${fmt(params.value)} (${params.percent}%)`;
@@ -70,35 +79,53 @@
             label: { show: true, fontSize: 14, fontWeight: "bold" },
           },
           data: pieData,
-          color: COLORS,
+          color: P.series,
         },
       ],
     };
   }
 
+  let lastDataKey = "";
+  let lastTheme = "";
   $effect(() => {
     if (!chartEl) return;
+    void uiState.view; // keep-alive：视图显示时补初始化/重绘
+    if (chartEl.clientWidth === 0) return; // 隐藏视图不初始化
     if (!chart) {
-      chart = echarts.init(chartEl, "dark");
+      chart = echarts.init(chartEl);
+      lastDataKey = "";
     }
     if (!breakdown?.length) {
       chart.clear();
+      lastDataKey = "";
       return;
     }
-    chart.setOption(buildOption(breakdown), true);
+    // 内容相同的 SSE 刷新跳过重建（避免 notMerge 全量重绘 + 动画重放）
+    const dataKey = JSON.stringify(breakdown);
+    if (dataKey !== lastDataKey || lastTheme !== themeState.current) {
+      chart.setOption(buildOption(breakdown, chartPalette()), true);
+      lastDataKey = dataKey;
+      lastTheme = themeState.current;
+    } else {
+      chart.resize();
+    }
   });
 
   onMount(() => {
     const handleResize = () => chart?.resize();
     window.addEventListener("resize", handleResize);
+    // 侧栏折叠/容器尺寸变化时自适应（window resize 不触发的场景）
+    const ro = new ResizeObserver(() => chart?.resize());
+    if (chartEl) ro.observe(chartEl);
     return () => {
       window.removeEventListener("resize", handleResize);
+      ro.disconnect();
       chart?.dispose();
     };
   });
 </script>
 
-<div class="chart-card">
+<div class="chart-card" use:tilt={{ max: 1.5 }}>
   <h3 class="chart-title">Agent 占比（环形图）</h3>
   <div bind:this={chartEl} class="chart-body" style="height:320px;"></div>
 </div>

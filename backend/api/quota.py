@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import Any
 
 import yaml
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from backend import paths
 from backend.api.deps import require_local_or_key as _require_local_or_key
 from backend.quota.base import ModelMultiplier, QuotaSnapshot, QuotaWindow
 from backend.quota.registry import get_registry
@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["quota"])
 
-_CONFIG_YAML = Path(__file__).resolve().parent.parent.parent / "config" / "quota_providers.yaml"
+# Kept as a module attribute so tests can point it at tmp_path.
+_CONFIG_YAML = paths.quota_providers_path()
 
 
 # ── Serialisation helpers ──────────────────────────────────────
@@ -42,16 +43,12 @@ def _window_to_dict(w: QuotaWindow | None) -> dict[str, Any] | None:
         "ratio": round(w.ratio, 4),
         "unit": w.unit,
         "reset_at": w.reset_at,
+        "label": w.label,
     }
 
 
 def _multiplier_to_dict(m: ModelMultiplier) -> dict[str, Any]:
-    return {
-        "model": m.model,
-        "peak": m.peak,
-        "off_peak": m.off_peak,
-        "peak_hours": m.peak_hours,
-    }
+    return m.to_dict()
 
 
 def _snapshot_to_dict(s: QuotaSnapshot) -> dict[str, Any]:
@@ -65,6 +62,9 @@ def _snapshot_to_dict(s: QuotaSnapshot) -> dict[str, Any]:
         "balance": s.balance,
         "free_balance": s.free_balance,
         "model_multipliers": [_multiplier_to_dict(m) for m in s.model_multipliers],
+        "multiplier_note": s.multiplier_note,
+        "multiplier_source": s.multiplier_source,
+        "multiplier_updated_at": s.multiplier_updated_at,
         "expires_at": s.expires_at,
         "auto_renew": s.auto_renew,
         "fetched_at": s.fetched_at,
@@ -99,6 +99,19 @@ async def refresh_quota(request: Request):
     }
 
 
+@router.post("/quota/multipliers/refresh")
+async def refresh_multipliers(request: Request):
+    """Re-fetch model multipliers from the vendors' documentation centres."""
+    _require_local_or_key(request)
+    from backend.quota import multipliers as mult_module
+
+    updated = await mult_module.refresh()
+    return {
+        "updated": updated,
+        "items": [s.to_dict() for s in mult_module.get_all_sets()],
+    }
+
+
 @router.get("/quota/providers")
 async def get_providers():
     """List all configured providers with their enabled status."""
@@ -123,6 +136,9 @@ class ProviderConfigUpdate(BaseModel):
     enabled: bool | None = None
     plan_type: str | None = None
     session_token: str | None = None
+    # 百炼团队版：阿里云 AccessKey 对（RAM 子用户，只读权限）
+    access_key_id: str | None = None
+    access_key_secret: str | None = None
 
 
 @router.put("/quota/config")
@@ -163,16 +179,34 @@ async def update_provider_config(body: ProviderConfigUpdate, request: Request):
     if body.session_token is not None:
         # Allow clearing by sending an empty string.
         prov_cfg["session_token"] = body.session_token
+    if body.access_key_id is not None:
+        prov_cfg["access_key_id"] = body.access_key_id
+    if body.access_key_secret is not None:
+        prov_cfg["access_key_secret"] = body.access_key_secret
 
-    # Persist to YAML.
+    # Persist to YAML atomically (temp file + rename): a crash mid-write must
+    # not leave a truncated config that drops every provider's credentials.
     _CONFIG_YAML.parent.mkdir(parents=True, exist_ok=True)
+
+    def _write_atomic() -> None:
+        import os
+        import tempfile
+
+        text = yaml.dump(raw, default_flow_style=False, allow_unicode=True, sort_keys=False)
+        fd, tmp = tempfile.mkstemp(dir=_CONFIG_YAML.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, _CONFIG_YAML)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
     try:
-        await asyncio.to_thread(
-            lambda: _CONFIG_YAML.write_text(
-                yaml.dump(raw, default_flow_style=False, allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
-        )
+        await asyncio.to_thread(_write_atomic)
     except Exception as exc:  # noqa: BLE001
         logger.error("Failed to write %s: %s", _CONFIG_YAML, exc)
         raise HTTPException(status_code=500, detail=f"Failed to persist config: {exc}")
@@ -188,5 +222,8 @@ async def update_provider_config(body: ProviderConfigUpdate, request: Request):
             "enabled": prov_cfg.get("enabled"),
             "plan_type": prov_cfg.get("plan_type"),
             "has_session_token": bool(prov_cfg.get("session_token")),
+            "has_access_key": bool(
+                prov_cfg.get("access_key_id") and prov_cfg.get("access_key_secret")
+            ),
         },
     }
