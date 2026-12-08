@@ -68,6 +68,9 @@ export function formatNumber(n: number): string {
  *  同时写入 --mx/--my（px）供卡片光斑伪元素以 transform 定位（compositor-only，v0.2.1 ④）。
  *  rect 缓存：pointerenter 读一次 getBoundingClientRect，onMove 复用缓存，
  *  避免每事件在 transform 动画中强制 layout；scroll/resize 时失效重读。
+ *  嵌套实例（chart-card 嵌 tile，双层 tilt）例外：外层 lift/scale/rotate 会改
+ *  内层真实 rect 且不触发 scroll/resize，缓存永不失效 → 每事件新读保精确
+ *  （仅 4 张图表卡、事件率有限，repaint 主痛点已除，性能损失可忽略）。
  *  指针驱动的微交互由用户鼠标直接控制，不做 reduced-motion 门禁
  *  （该偏好仅约束无限循环/自主动画，见 CSS 侧）。 */
 export function tilt(node: HTMLElement, opts?: { max?: number }) {
@@ -120,13 +123,16 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
     hovering = true;
     liftT = -4;
     scaleT = 1.015;
-    rect = null; // enter 时重读一次（此刻 transform 近恒等，缓存稳定）
+    rect = null; // enter 时重读一次（单层卡此刻 transform 近恒等；双层卡外层可能仍在离开缓动中，故嵌套走每事件新读）
     // 立即用 enter 坐标写光斑：防 .tilting opacity 1 时光斑停在默认位
     writeSpot(e.clientX, e.clientY);
     node.classList.add("tilting");
     kick();
   }
   function onMove(e: PointerEvent) {
+    // 双层 tilt：祖先带 data-tilt 说明本实例嵌在另一 tilt 内，外层变换持续改
+    // 内层 rect 且无 scroll/resize 事件 → 失效缓存、每事件新读（保光斑精确跟随）
+    if (node.parentElement?.closest("[data-tilt]")) rect = null;
     const f = writeSpot(e.clientX, e.clientY);
     if (!f) return;
     tx = (0.5 - f.py) * max * 2;
@@ -143,6 +149,8 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
     kick();
   }
 
+  // 标记 tilt 实例，供嵌套检测（onMove 里 closest("[data-tilt]")）
+  node.dataset.tilt = "1";
   node.addEventListener("pointerenter", onEnter);
   node.addEventListener("pointermove", onMove);
   node.addEventListener("pointerleave", onLeave);
@@ -152,6 +160,7 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
   return {
     destroy() {
       cancelAnimationFrame(raf);
+      delete node.dataset.tilt;
       node.removeEventListener("pointerenter", onEnter);
       node.removeEventListener("pointermove", onMove);
       node.removeEventListener("pointerleave", onLeave);
@@ -166,6 +175,10 @@ export function tilt(node: HTMLElement, opts?: { max?: number }) {
 export function cursorGlow(node: HTMLElement) {
   let raf = 0;
   let ev: PointerEvent | null = null;
+  // 首帧默认位即精确：CSS 的 50vw/30vh 回退含滚动条宽会右偏，attach 时直接写 px；
+  // 首次 pointermove 后行为不变（仍写 clientX/clientY）
+  node.style.setProperty("--gx", window.innerWidth / 2 + "px");
+  node.style.setProperty("--gy", window.innerHeight * 0.3 + "px");
   function onMove(e: PointerEvent) {
     ev = e;
     if (raf) return;
