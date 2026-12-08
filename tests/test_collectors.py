@@ -1045,3 +1045,68 @@ class TestQoderCollector:
         assert state["session_cwd"][self.SESSION_ID] == self.CWD
         ctx_key = next(iter(state["transcript_context"]))
         assert state["transcript_context"][ctx_key]["model"] == "kmodel-latest"
+
+
+class TestSqliteSnapshotCleanup:
+    """F1：copy_sqlite_with_wal 失败路径不得泄漏 temp 文件。
+
+    现场事故：主文件拷贝成功但 sidecar 拷贝失败（WinError 33 文件占用）
+    返回 None 时未清理已拷主文件，temp 累积 32GB。
+    """
+
+    def _snap_dir(self, tmp_path, monkeypatch):
+        snap = tmp_path / "snap"
+        snap.mkdir()
+        monkeypatch.setenv("TEMP", str(snap))
+        monkeypatch.setenv("TMP", str(snap))
+        return snap
+
+    def test_sidecar_copy_failure_cleans_main(self, tmp_path, monkeypatch):
+        from backend.collectors import sqlite_utils
+
+        snap = self._snap_dir(tmp_path, monkeypatch)
+        src = tmp_path / "src.sqlite"
+        src.write_bytes(b"main")
+        (tmp_path / "src.sqlite-wal").write_bytes(b"wal")
+        real_copy2 = sqlite_utils.shutil.copy2
+
+        def flaky_copy2(src_, dst_, *args, **kwargs):
+            if str(src_).endswith("-wal"):
+                raise OSError(33, "WinError 33: 文件正由另一进程使用")
+            return real_copy2(src_, dst_, *args, **kwargs)
+
+        monkeypatch.setattr(sqlite_utils.shutil, "copy2", flaky_copy2)
+        assert sqlite_utils.copy_sqlite_with_wal(src) is None
+        assert list(snap.iterdir()) == []  # 已拷主文件必须被清理
+
+    def test_main_copy_failure_cleans_temp(self, tmp_path, monkeypatch):
+        from backend.collectors import sqlite_utils
+
+        snap = self._snap_dir(tmp_path, monkeypatch)
+        src = tmp_path / "src.sqlite"
+        src.write_bytes(b"main")
+
+        def broken_copy2(*args, **kwargs):
+            raise OSError(5, "Access denied")
+
+        monkeypatch.setattr(sqlite_utils.shutil, "copy2", broken_copy2)
+        assert sqlite_utils.copy_sqlite_with_wal(src) is None
+        assert list(snap.iterdir()) == []  # mkstemp 空壳也要清理
+
+    def test_success_path_copies_sidecars_and_cleanup(self, tmp_path, monkeypatch):
+        """成功路径语义不变：主文件 + -wal + -shm 都拷；remove 全清。"""
+        from backend.collectors import sqlite_utils
+
+        snap = self._snap_dir(tmp_path, monkeypatch)
+        src = tmp_path / "src.sqlite"
+        src.write_bytes(b"main")
+        (tmp_path / "src.sqlite-wal").write_bytes(b"wal")
+        (tmp_path / "src.sqlite-shm").write_bytes(b"shm")
+
+        tmp = sqlite_utils.copy_sqlite_with_wal(src)
+        assert tmp is not None
+        assert Path(tmp).read_bytes() == b"main"
+        assert Path(tmp + "-wal").read_bytes() == b"wal"
+        assert Path(tmp + "-shm").read_bytes() == b"shm"
+        sqlite_utils.remove_sqlite_temp(tmp)
+        assert list(snap.iterdir()) == []

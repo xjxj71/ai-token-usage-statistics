@@ -386,6 +386,35 @@ def test_transition_forced_idle_not_proxied(transitions):
 
 
 @pytest.mark.unit
+def test_transition_forced_idle_clears_running_prev(transitions):
+    """F2：WSL 运行中停止（prev=running）→ 强制 idle 清 rs/ca，不得 completed 2h。"""
+    st = transitions
+    st._apply_transitions("claude-code", "running", None, NOW)
+    assert st._apply_transitions(
+        "claude-code", "idle", NOW - 30, NOW + 5, forced_idle=True
+    ) == ("idle", None, None)
+    assert st._transitions["claude-code"]["state"] == "idle"
+    # WSL 恢复后再次运行：rs 重置为本次检测时刻（prev 已非 running）
+    assert st._apply_transitions("claude-code", "running", None, NOW + 10) == ("running", NOW + 10, None)
+
+
+@pytest.mark.unit
+def test_transition_stale_now_rejected(transitions):
+    """F3：旧快照（now 更小）乱序迟到不得覆盖新状态，原样返回 prev。"""
+    st = transitions
+    st._apply_transitions("zcode", "running", None, NOW + 10)
+    # 旧 REST 快照在 NOW 时刻 derive 出 completed，迟到 → 拒绝落写
+    assert st._apply_transitions("zcode", "completed", NOW, NOW) == ("running", NOW + 10, None)
+    assert st._transitions["zcode"]["state"] == "running"
+    # 同一 now 允许（幂等延续，不拒绝）
+    assert st._apply_transitions("zcode", "running", None, NOW + 10) == ("running", NOW + 10, None)
+    # completed 态同样受保护：旧 now 不得把 ca 拖回过去
+    st._apply_transitions("zcode", "completed", NOW + 10, NOW + 20)  # ca=NOW+20
+    assert st._apply_transitions("zcode", "idle", None, NOW + 15) == ("completed", None, NOW + 20)
+    assert st._transitions["zcode"]["ca"] == NOW + 20
+
+
+@pytest.mark.unit
 def test_transition_agents_isolated(transitions):
     st = transitions
     st._apply_transitions("zcode", "running", None, NOW)
@@ -960,6 +989,25 @@ async def test_compute_status_wsl_stopped_contract(client, quiet_signals, monkey
     assert agents["zcode"]["state"] == "running"
     assert agents["claude-code"]["state"] == "idle"
     assert agents["claude-code"]["source"] == "none"
+
+
+@pytest.mark.integration
+async def test_compute_status_wsl_stopped_clears_running_transition(client, quiet_signals, monkeypatch):
+    """F2 端到端：WSL agent prev=running 时 WSL 停止 → idle 且 rs/ca 为 null。"""
+    from backend.monitor import agent_status
+
+    monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: False)
+    # now=0 保证早于真实时钟（F3 乱序拒绝不会误伤本测试）
+    monkeypatch.setitem(
+        agent_status._transitions, "claude-code",
+        {"state": "running", "rs": 123.0, "ca": None, "now": 0.0},
+    )
+    r = await client.get("/api/agent-status")
+    assert r.status_code == 200
+    a = {x["agent"]: x for x in r.json()["agents"]}["claude-code"]
+    assert a["state"] == "idle"
+    assert a["running_since"] is None
+    assert a["completed_at"] is None
 
 
 @pytest.mark.unit
