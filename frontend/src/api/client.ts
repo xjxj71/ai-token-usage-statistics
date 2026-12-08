@@ -322,6 +322,10 @@ export interface AgentStatusItem {
   state: "running" | "completed" | "idle";
   last_activity: string | null;
   source: string;
+  /** 监控首次检测到 running 的时刻（ISO8601 UTC）；状态持续期间不变，null=未知 */
+  running_since: string | null;
+  /** 运行→非运行跳变时刻（ISO8601 UTC）；null=未知（completed 可回退 last_activity） */
+  completed_at: string | null;
 }
 
 export interface AgentStatusResponse {
