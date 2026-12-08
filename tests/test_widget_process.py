@@ -7,6 +7,7 @@ the manual GUI acceptance pass (task 12).
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -72,6 +73,7 @@ def test_bounds_saver_save_after_destroy(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
 def test_clamp_bounds(monkeypatch):
     metrics = {76: 0, 77: 0, 78: 1920, 79: 1080}
     fake = SimpleNamespace(user32=SimpleNamespace(GetSystemMetrics=lambda i: metrics[i]))
@@ -95,6 +97,7 @@ def test_clamp_bounds(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
 def test_default_xy(monkeypatch):
     def fake_spi(code, param, rect_ptr, flags):
         rect = rect_ptr._obj
