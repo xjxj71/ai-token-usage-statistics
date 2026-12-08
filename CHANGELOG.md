@@ -124,6 +124,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.2.1] - 2026-12-09
+
+### Changed
+- **概览中部重构**：状态卡从整行移到趋势图右列，与请求次数/实时动态组成 `.b-mid`「左趋势右列三卡」布局；趋势卡高度 = 右列三卡之和 + 2×12px 间隔（grid stretch 天然成立，chart-body min-height 240 兜底）；响应式 ≤1400px 单列、≤760px 全竖排
+- **状态卡可配置勾选**：标题行新增齿轮按钮 → AgentPickPopover 勾选弹层，写 `widget.settings.agents`（与小组件共享，默认 [] = 有数据的全部 agent）；SSE `settings_changed` 跨面实时同步——概览改勾选运行中的小组件即时跟进，反之亦然；少勾选贴合内容、多勾选 max-height 240px 内滚
+- **小组件窗口高度随内容自适应**：前端同步 height:auto 切换测量自然高（同一 JS task 还原，无闪烁）→ 200ms 防抖 → `fit_height`；Python 侧 BeginInvoke marshaling 到 GUI 线程 + SetWindowPos（物理宽度原值，NOACTIVATE|NOZORDER 不抢焦点不抬 z-order），2px deadband 防抖、clamp 240–900；高度记忆语义改为内容驱动（x/y/宽度记忆保留，重启首载后 fit 收敛）
+- **动画性能 compositor-only 改造**（视觉等价，不减效果）：环境光/卡片光斑改固定尺寸预渲染层 + transform 跟随（每帧零重绘）；非 hero 悬停阴影改 ::after 预渲染终值 opacity 过渡；hero 光束从 @property 角度动画改居中正方形静态 conic 旋转层（边长 max(2W,2H) 保证任意宽高比恒全覆盖）；tilt rect pointerenter 缓存 + scroll/resize 失效，嵌套双层 tilt 图表卡每事件新读（修光斑 ~7-10px 持续偏移）。CDP devtools.timeline paint 取证（1600×900 amber）：beam 空转 131→4、静止悬停 162→24、扫无图表 tile 762→338，97.5ms 级严重掉帧尖峰消除
+
+### Fixed
+- **图表卡标题圆角遮挡**：双层 tilt（tile + chart-card）内层 lift -4px + scale 1.015 使标题落入 14px 圆角裁切区；图表卡 padding 15px 17px → 22px，最大位移后仍 ≥14px 安全距离，悬停标题完整无裁切
+- **设置面板 checkbox stale-checked**：全部取消 agent 回退默认全勾选时计算值 true→true 不变，Svelte 不回写被原生点击翻过的 DOM，勾选态与服务端语义分歧；三处 checkbox（cards/agents/onTop）改 onclick preventDefault 纯状态驱动（同 AgentPickPopover）
+- **echarts 高度棘轮**：chart-body `contain:size` 切断 echarts 内层 div 像素高度对 grid 行内在尺寸的反馈，趋势卡不再被图表撑高破坏高度等式
+
+### Added
+- **跨面同步回声防护**：小组件收到 `settings_changed(widget)` 时仅在链式 PUT 队列（500ms 防抖 + latest-wins 合并 + 在途完成后继续 flush）完全空闲时重拉服务端真值；自身写入在途/待发送视为回声忽略，防同步回环
+
 ## [0.2.0] - 2026-12-08
 
 ### Fixed
