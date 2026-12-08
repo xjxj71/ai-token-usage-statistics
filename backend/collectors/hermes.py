@@ -19,6 +19,28 @@ from backend.pricing.model_pricing import calculate_cost
 logger = logging.getLogger(__name__)
 
 
+def _activity_epoch(value: object) -> float | None:
+    """``sessions.last_activity_at`` → epoch seconds.
+
+    Current hermes builds store REAL epoch seconds; ISO8601 strings are
+    accepted too (naive read as UTC — repo convention).  Unparseable
+    values are skipped, never crash the poll.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.timestamp()
+    return None
+
+
 class HermesCollector(BaseCollector):
     """Collect token usage from Hermes state.db (sessions table).
 
@@ -46,6 +68,18 @@ class HermesCollector(BaseCollector):
     @property
     def name(self) -> str:
         return "hermes"
+
+    def last_activity_hint(self) -> float | None:
+        """消息级活动时间（open 会话 last_activity_at 最大值），修小时桶低报。"""
+        state = self._load_state()
+        activity = state.get("open_session_activity") or {}
+        if not isinstance(activity, dict):
+            return None
+        vals = [
+            v for v in activity.values()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        return max(vals) if vals else None
 
     async def collect(self) -> Sequence[TokenRecord]:
         # WSL guard: bail before touching the distro — the source stat on
@@ -367,6 +401,41 @@ class HermesCollector(BaseCollector):
                         )
                     )
 
+            # Message-level activity of the open sessions — the monitor's
+            # liveness gate (open_session_ids alone only means "session not
+            # closed", which a resident TUI never does).  Deliberately a
+            # separate small query: an older hermes schema without
+            # last_activity_at must not break the ingestion query above.
+            open_activity: dict[str, float] = {}
+            if still_open:
+                placeholders = ",".join("?" for _ in still_open)
+                try:
+                    act_rows = await db.execute_fetchall(
+                        f"SELECT id, last_activity_at FROM sessions "
+                        f"WHERE id IN ({placeholders})",
+                        still_open,
+                    )
+                except sqlite3.Error as e:
+                    logger.debug("Hermes: last_activity_at unavailable: %s", e)
+                    act_rows = []
+                for r in act_rows:
+                    epoch = _activity_epoch(r["last_activity_at"])
+                    if epoch is not None:
+                        open_activity[str(r["id"] or "")] = epoch
+
+            # Turn leases are held while a turn executes (including
+            # tool-call gaps) and released when it ends; empty when idle.
+            # Missing table / error → None: the monitor then falls back to
+            # the activity gate.
+            turn_leases: int | None = None
+            try:
+                count_rows = await db.execute_fetchall(
+                    "SELECT COUNT(*) FROM session_turn_leases"
+                )
+                turn_leases = int(count_rows[0][0])
+            except sqlite3.Error as e:
+                logger.debug("Hermes: session_turn_leases unavailable: %s", e)
+
         # Marks only matter while a session is open.
         open_set = set(still_open)
         new_marks = {sid: m for sid, m in new_marks.items() if sid in open_set}
@@ -374,6 +443,8 @@ class HermesCollector(BaseCollector):
         new_state = {
             "closed_up_to_rowid": max_closed_rowid,
             "open_session_ids": still_open,
+            "open_session_activity": open_activity,
+            "turn_leases": turn_leases,
             "finalized_ids": new_finalized,
             "last_tokens": new_last_tokens,
             "session_marks": new_marks,

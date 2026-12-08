@@ -156,13 +156,33 @@ async def _zcode_exact() -> bool:
 
 
 def _hermes_exact_sync(agent: str) -> bool:
+    """open 会话 AND（turn 租约持有 OR 会话级活动 ≤ process 窗）。
+
+    open_session_ids 语义是「会话未关闭」（TUI 常驻永不关闭），不能单独
+    作为运行信号；租约覆盖任务执行（含工具间隙），活动门控兜底。
+    """
     from backend.collectors.base import _read_state_file
 
     try:
         state = _read_state_file().get(agent, {})
-        if not isinstance(state, dict):
+        if not isinstance(state, dict) or not state.get("open_session_ids"):
             return False
-        return bool(state.get("open_session_ids"))
+        leases = state.get("turn_leases")
+        if isinstance(leases, int) and not isinstance(leases, bool) and leases > 0:
+            return True
+        activity = state.get("open_session_activity") or {}
+        if not isinstance(activity, dict):
+            return False
+        newest = max(
+            (
+                v for v in activity.values()
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ),
+            default=None,
+        )
+        if newest is None:
+            return False  # 无活动信息（旧状态文件过渡期）→ 不声称 running
+        return (time.time() - newest) <= settings.status_process_window_seconds
     except (OSError, ValueError) as e:
         # ValueError 覆盖非法 UTF-8（UnicodeDecodeError）；降级 False，
         # 不让 REST 500 或整轮监控中止。共享 helper 保持不动。

@@ -31,7 +31,14 @@ def _at(hour: int, minute: int) -> datetime:
     return datetime(2026, 11, 25, hour, minute, tzinfo=UTC)
 
 
-def _write_state_db(path: Path, sessions: list[dict]) -> None:
+def _write_state_db(path: Path, sessions: list[dict], *, leases: int | None = None) -> None:
+    """Build a fixture state.db.
+
+    ``last_activity_at`` mirrors the real schema (REAL epoch seconds;
+    SQLite still stores non-numeric strings as TEXT, which the bad-value
+    tests rely on).  ``leases``: number of rows in session_turn_leases;
+    None omits the table entirely (older hermes builds).
+    """
     path.unlink(missing_ok=True)          # always rebuild from scratch
     conn = sqlite_connect(path)
     conn.executescript(
@@ -40,19 +47,33 @@ def _write_state_db(path: Path, sessions: list[dict]) -> None:
             id TEXT PRIMARY KEY, input_tokens INTEGER, output_tokens INTEGER,
             cache_read_tokens INTEGER, cache_write_tokens INTEGER,
             estimated_cost_usd REAL, actual_cost_usd REAL,
-            started_at INTEGER, ended_at INTEGER, model TEXT
+            started_at INTEGER, ended_at INTEGER, model TEXT,
+            last_activity_at REAL
         );
         """
     )
     for s in sessions:
         conn.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (id, input_tokens, output_tokens, cache_read_tokens, "
+            "cache_write_tokens, estimated_cost_usd, actual_cost_usd, started_at, "
+            "ended_at, model, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 s["id"], s.get("input", 0), s.get("output", 0), s.get("cache_read", 0),
                 s.get("cache_write", 0), None, s.get("actual_cost"),
                 s["started_at"], s.get("ended_at"), s.get("model", MODEL),
+                s.get("last_activity"),
             ),
         )
+    if leases is not None:
+        conn.execute(
+            "CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, "
+            "holder TEXT NOT NULL, acquired_at REAL NOT NULL, expires_at REAL NOT NULL)"
+        )
+        for i in range(leases):
+            conn.execute(
+                "INSERT INTO session_turn_leases VALUES (?, ?, ?, ?)",
+                (f"conv-{i}", "tui", 1_800_000_000.0, 1_800_003_600.0),
+            )
     conn.commit()
     conn.close()
 
@@ -301,3 +322,180 @@ async def test_failed_query_leaves_state_untouched(tmp_path):
     records, returned = await _poll(collector, db_path, state, _at(12, 0))
     assert records == []
     assert returned is state
+
+
+# ── R2：open 会话活动 + turn 租约写入状态（监控精确信号的数据源）─────
+
+
+@pytest.mark.asyncio
+async def test_state_records_open_activity_and_leases(tmp_path):
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    act_s1 = _at(10, 20).timestamp()
+    act_s2 = _at(10, 40).timestamp()
+    _write_state_db(
+        db_path,
+        [
+            {"id": "s1", "started_at": started, "input": 100, "last_activity": act_s1},
+            {"id": "s2", "started_at": started, "input": 200, "last_activity": act_s2},
+            # Closed sessions are not open-session activity.
+            {"id": "s3", "started_at": started, "ended_at": started + 100,
+             "input": 50, "last_activity": act_s2},
+        ],
+        leases=2,
+    )
+    collector = HermesCollector()
+    state = {"last_poll_at": _at(10, 0).isoformat()}
+    records, state = await _poll(collector, db_path, state, _at(10, 45))
+    assert state["open_session_ids"] == ["s1", "s2"]
+    assert state["open_session_activity"] == {"s1": act_s1, "s2": act_s2}
+    assert state["turn_leases"] == 2
+    # Ingestion is untouched: both open increments + the closed total.
+    assert len(records) == 3
+
+    # Sessions close → they drop out of the activity map; empty lease
+    # table counts as 0 (idle), not None.
+    _write_state_db(
+        db_path,
+        [
+            {"id": "s1", "started_at": started, "ended_at": started + 200,
+             "input": 100, "last_activity": act_s1},
+            {"id": "s2", "started_at": started, "ended_at": started + 200,
+             "input": 200, "last_activity": act_s2},
+        ],
+        leases=0,
+    )
+    _, state = await _poll(collector, db_path, state, _at(10, 50))
+    assert state["open_session_ids"] == []
+    assert state["open_session_activity"] == {}
+    assert state["turn_leases"] == 0
+
+
+@pytest.mark.asyncio
+async def test_activity_accepts_iso_strings_naive_utc(tmp_path):
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    _write_state_db(
+        db_path,
+        [
+            {"id": "s1", "started_at": started, "input": 100,
+             "last_activity": "2026-11-25T10:20:00"},          # naive → UTC
+            {"id": "s2", "started_at": started, "input": 200,
+             "last_activity": "2026-11-25T10:40:00+00:00"},
+        ],
+    )
+    collector = HermesCollector()
+    _, state = await _poll(collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45))
+    assert state["open_session_activity"] == {
+        "s1": _at(10, 20).timestamp(),
+        "s2": _at(10, 40).timestamp(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_missing_leases_table_degrades_to_none(tmp_path):
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    _write_state_db(
+        db_path,
+        [{"id": "s1", "started_at": started, "input": 100,
+          "last_activity": _at(10, 20).timestamp()}],
+        leases=None,                       # table absent
+    )
+    collector = HermesCollector()
+    records, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["turn_leases"] is None
+    assert state["open_session_activity"] == {"s1": _at(10, 20).timestamp()}
+    assert _shape(records) == [(H10, 100, 0, 0)]   # collection unaffected
+
+
+@pytest.mark.asyncio
+async def test_bad_activity_values_skipped(tmp_path):
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    act = _at(10, 40).timestamp()
+    _write_state_db(
+        db_path,
+        [
+            {"id": "s1", "started_at": started, "input": 100, "last_activity": "not-a-date"},
+            {"id": "s2", "started_at": started, "input": 200, "last_activity": None},
+            {"id": "s3", "started_at": started, "input": 300, "last_activity": act},
+        ],
+    )
+    collector = HermesCollector()
+    records, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert state["open_session_activity"] == {"s3": act}
+    assert len(records) == 3               # bad activity never blocks ingestion
+
+
+@pytest.mark.asyncio
+async def test_old_schema_without_activity_column_keeps_ingestion(tmp_path):
+    """Older hermes builds lack last_activity_at: the ingestion query must
+    still work; activity degrades to empty (monitor falls back accordingly)."""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    conn = sqlite_connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, input_tokens INTEGER, output_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER,
+            estimated_cost_usd REAL, actual_cost_usd REAL,
+            started_at INTEGER, ended_at INTEGER, model TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO sessions VALUES ('s1', 100, 0, 0, 0, NULL, NULL, ?, NULL, ?)",
+        (started, MODEL),
+    )
+    conn.commit()
+    conn.close()
+    collector = HermesCollector()
+    records, state = await _poll(
+        collector, db_path, {"last_poll_at": _at(10, 0).isoformat()}, _at(10, 45)
+    )
+    assert _shape(records) == [(H10, 100, 0, 0)]
+    assert state["open_session_activity"] == {}
+    assert state["turn_leases"] is None
+
+
+# ── R2：last_activity_hint（修小时桶低报；hermes-win 继承）──────────
+
+
+@pytest.mark.unit
+def test_hermes_hint_max_of_open_activity(monkeypatch):
+    from backend.collectors import base
+
+    monkeypatch.setattr(base, "_read_state_file", lambda: {"hermes": {
+        "open_session_activity": {"s1": 100.0, "s2": 300.5, "s3": True, "s4": "x"},
+    }})
+    assert HermesCollector().last_activity_hint() == 300.5
+
+
+@pytest.mark.unit
+def test_hermes_hint_empty_state_none(monkeypatch):
+    from backend.collectors import base
+
+    monkeypatch.setattr(base, "_read_state_file", dict)
+    assert HermesCollector().last_activity_hint() is None
+    monkeypatch.setattr(base, "_read_state_file", lambda: {"hermes": {
+        "open_session_activity": {},
+    }})
+    assert HermesCollector().last_activity_hint() is None
+
+
+@pytest.mark.unit
+def test_hermes_win_hint_inherits_with_isolated_state(monkeypatch):
+    from backend.collectors import base
+    from backend.collectors.hermes_win import HermesWindowsCollector
+
+    monkeypatch.setattr(base, "_read_state_file", lambda: {
+        "hermes": {"open_session_activity": {"s1": 999.0}},
+        "hermes-win": {"open_session_activity": {"s1": 42.0}},
+    })
+    assert HermesWindowsCollector().last_activity_hint() == 42.0
