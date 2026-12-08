@@ -9,6 +9,8 @@
   import ModelBar from "./ModelBar.svelte";
   import ProjectBar from "./ProjectBar.svelte";
   import AgentPickPopover from "./AgentPickPopover.svelte";
+  import AgentStatusRow from "./widget/AgentStatusRow.svelte";
+  import { sortAgentStatuses } from "../utils/agentStatus";
 
   interface Props {
     summary: SummaryResponse;
@@ -27,8 +29,11 @@
 
   let { summary, cacheRatio, agentBreakdown, modelBreakdown, projectBreakdown, trendByAgent, usageItems, usdToCnyRate, agentStatuses, monitoredAgents, allAgentIds, onToggleAgent }: Props = $props();
 
-  // Agent 状态卡：按共享 widget 设置过滤（agents=[] 语义为全部，已在 App 解析）
-  const visibleStatuses = $derived(agentStatuses.filter((s) => monitoredAgents.includes(s.agent)));
+  // Agent 状态卡：按共享 widget 设置过滤（agents=[] 语义为全部，已在 App 解析），
+  // 套共享排序（运行中置顶、后启动者更上），与小组件天然一致（v0.2.2 ③⑤）
+  const visibleStatuses = $derived(sortAgentStatuses(agentStatuses.filter((s) => monitoredAgents.includes(s.agent))));
+  // 局部秒级 tick：驱动行内「已运行/已完成」时长文案，卸载时清理
+  let now = $state(Date.now());
   let pickOpen = $state(false);
   let statusEl: HTMLDivElement;
   let gearEl: HTMLButtonElement;
@@ -102,8 +107,12 @@
     // fresh 分支也要更新，否则 lastTopKey 停在旧值，之后每次刷新都误报"新记录"
     lastTopKey = key;
   });
-  onMount(() => () => {
-    if (freshTimer) clearTimeout(freshTimer);
+  onMount(() => {
+    const statusTick = setInterval(() => (now = Date.now()), 1_000);
+    return () => {
+      clearInterval(statusTick);
+      if (freshTimer) clearTimeout(freshTimer);
+    };
   });
 
   function fmtTime(ts: string): string {
@@ -220,9 +229,10 @@
         </div>
       </div>
 
-      <!-- Agent 状态：与实时动态同宽；少勾选贴合内容，超 max-height 时 chips 内滚。
-           齿轮弹层勾选写共享 widget settings（与小组件同一份 agents） -->
-      <div class="tile b-status" class:picking={pickOpen} bind:this={statusEl}>
+      <!-- Agent 状态：与实时动态同宽；少勾选贴合内容，超 max-height 时行容器内滚。
+           齿轮弹层勾选写共享 widget settings（与小组件同一份 agents）。
+           use:tilt 与兄弟卡对齐（v0.2.2 ②：此前唯独本卡缺失，无 lift/光斑） -->
+      <div class="tile b-status" use:tilt class:picking={pickOpen} bind:this={statusEl}>
         <div class="t-label">Agent 状态
           <span class="b-label-right">实时
             <button class="b-gear" bind:this={gearEl} aria-label="选择展示的 Agent" title="选择展示的 Agent"
@@ -232,13 +242,9 @@
         {#if pickOpen}
           <AgentPickPopover agents={allAgentIds} selected={monitoredAgents} onToggle={onToggleAgent} />
         {/if}
-        <div class="status-chips">
+        <div class="status-rows">
           {#each visibleStatuses as s (s.agent)}
-            <span class="a-chip">
-              <span class="a-dot {s.state}"></span>
-              <span class="a-name" style="color:{agentColor(s.agent)}">{s.agent}</span>
-              <span class="a-state {s.state}">{s.state === "running" ? "运行中" : s.state === "completed" ? "已完成" : "空闲"}</span>
-            </span>
+            <AgentStatusRow status={s} {now} />
           {:else}
             <!-- monitored 空 = 默认解析源（fetchAgents）未就绪，属首载而非"无勾选" -->
             {#if !agentStatuses.length || !monitoredAgents.length}<span class="a-empty">加载中…</span>{:else}<span class="a-empty">暂无勾选的 agent</span>{/if}
@@ -333,7 +339,10 @@
     border-color: rgba(var(--primary-rgb), .35);
     box-shadow: 0 8px 24px rgba(var(--bg-rgb), .5);
   }
-  .tile.tilting { will-change: transform; }
+  /* tilting 由 tilt action 运行时 classList.add 写入，模板中不可见：
+     用 :global 豁免未用检测（匹配结果/特异性与 .tile.tilting 完全一致）。
+     此前靠 chips 的动态 class 插值让编译器整体放弃检测，chips 删除后显式化 */
+  .tile:global(.tilting) { will-change: transform; }
   .b-hero { grid-column: span 4; grid-row: span 2; display: flex; flex-direction: column; }
   .b-4 { grid-column: span 4; }
   .b-2 { grid-column: span 2; }
@@ -359,7 +368,7 @@
      22px 后位移态标题仍在安全区。动画参数分毫不减 */
   .b-trend, .b-tall { padding: 22px; }
 
-  /* Agent 状态卡：少勾选贴合内容；超 max-height 时 chips 容器内滚，
+  /* Agent 状态卡：少勾选贴合内容；超 max-height 时行容器内滚，
      标题行（含齿轮）保持固定。弹层打开时临时解除圆角裁切，
      避免矮卡片把 200px 弹层剪掉 */
   .b-status {
@@ -368,8 +377,17 @@
     max-height: 240px;
     display: flex;
     flex-direction: column;
+    /* clip 而非 hidden：视觉裁切等价，但 hidden 仍是可编程滚动容器——
+       scrollIntoView/焦点滚动会把整卡内容横移且无 scrollbar 可复位
+       （实测 scrollLeft=77 致行名字被裁）；clip 根本不可滚动。
+       弹层打开时由 .picking 覆盖为 visible 解除裁切 */
+    overflow: clip;
   }
-  .b-status.picking { overflow: visible; }
+  /* 弹层打开时除解除圆角裁切外还需抬升整卡层叠序：use:tilt 悬停变换使
+     b-status 成为堆叠上下文，弹层 z-index:30 被关在卡内，低于 DOM 序更后
+     的分布图卡（canvas 盖住弹层下半 → 点击落 canvas 触发外部点击关闭）。
+     picking 期间整卡 z-index 抬到正层，弹层恢复全局悬浮 */
+  .b-status.picking { overflow: visible; z-index: 40; }
   .b-label-right { display: inline-flex; align-items: center; gap: 6px; }
   .b-gear {
     display: inline-flex;
@@ -389,25 +407,9 @@
   }
   .b-gear:hover { color: var(--primary); border-color: rgba(var(--primary-rgb), .5); }
 
-  /* Agent 状态条：静态色点，不做自主循环动画（WebView2 reduced-motion 教训） */
-  .status-chips { display: flex; flex-wrap: wrap; gap: 8px; overflow-y: auto; min-height: 0; }
-  .a-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    padding: 3px 8px;
-    border-radius: 8px;
-    background: rgba(var(--border-rgb), .25);
-  }
-  .a-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-3); }
-  .a-dot.running { background: var(--green); box-shadow: 0 0 6px rgba(var(--green-rgb, 16, 185, 129), .8); }
-  .a-dot.completed { background: var(--blue); }
-  .a-dot.idle { background: var(--text-3); opacity: .5; }
-  .a-name { font-weight: 600; }
-  .a-state { font-size: 11px; color: var(--text-2); }
-  .a-state.running { color: var(--green); }
-  .a-state.idle { color: var(--text-3); }
+  /* 每 agent 一行的竖排容器（v0.2.2 ③）：行样式在共享 AgentStatusRow 内，
+     此处只负责排列与超高内滚；min-height:0 允许在 max-height 240 的卡内收缩 */
+  .status-rows { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; }
   .a-empty { font-size: 12px; color: var(--text-3); }
 
   .t-label {
