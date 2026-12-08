@@ -292,8 +292,12 @@
   /* hero 旋转光束边框（compositor-only，v0.2.1 ④）：
      原 ::after 用 @property --beam 动画 conic 角度 → 每帧重绘 masked border。
      改为静态遮罩 .beam-mask（保留原 inset/radius/padding/双层 mask exclude）
-     + 内层 .beam-spin 以 transform 旋转。conic 中心 = hero 中心（inset:-50%
-     使 200%×200% 层几何中心重合），旋转光束形态/周期/颜色逐帧一致，零重绘。 */
+     + 内层 .beam-spin 以 transform 旋转，零重绘。
+     旋转层必须是「居中正方形、边长 ≥ hero 对角线」才能恒全覆盖：
+     inset:-50% 只生成 2W×2H 相似矩形，宽高比 >√3 时 45°/75° 等相位光束弧缺失。
+     这里 aspect-ratio:1 + min-width/min-height:200% 使边长 = max(2W,2H)
+     ≥ √2·max(W,H) ≥ 对角线，任意旋转角全覆盖；left/top:50% +
+     translate(-50%,-50%)（进 keyframes 每帧）保证 conic 中心恒 = hero 中心。 */
   .beam-mask {
     position: absolute;
     inset: 0;
@@ -308,15 +312,23 @@
   }
   .beam-spin {
     position: absolute;
-    inset: -50%;
+    left: 50%;
+    top: 50%;
+    width: auto;
+    height: auto;
+    aspect-ratio: 1 / 1;
+    min-width: 200%;
+    min-height: 200%;
     background: conic-gradient(from 0deg, transparent 0%, rgba(var(--primary-rgb), .9) 10%, transparent 22%);
     animation: beam-rotate 5s linear infinite;
     will-change: transform;
   }
   @keyframes beam-rotate {
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
   }
+  /* box-shadow transition 保留：一次性 250ms 小区域重绘（实测 hover paintMs≈12.4/2s）；
+     ::after 预渲染层会被 .tile overflow:hidden 裁掉外溢阴影→视觉不等价，故不改造 */
   .tile:hover {
     border-color: rgba(var(--primary-rgb), .35);
     box-shadow: 0 8px 24px rgba(var(--bg-rgb), .5);
