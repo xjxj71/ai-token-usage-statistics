@@ -124,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.2.3] - 2026-12-10
+
+### Fixed
+- **Hermes 任务结束后仍显示运行中（TUI 常驻）**：状态判定原为「会话开着 且（任务租约持有 **或** 最近 10 分钟有消息）」。Hermes 在任务结束时立即释放 turn 租约，但只要 TUI / 会话还开着，「最近 600s 有消息」会让状态再多撑 10 分钟「运行中」；关掉 TUI 才当场转「已完成」——看起来是在看 TUI 而不是任务。现改为租约表可读时**双向权威**（与 zcode 同构）：有有效租约 = 运行中，无租约 = 任务已结束、立即 completed；活动门控仅作为无租约表的旧版 Hermes 的降级路径。hermes / hermes-win 同修。实测（真实 state.db 副本 + 真实采集器回放）：任务结束 5 / 9 分钟后 TUI 开着，修复前 running、修复后 completed；运行中、TUI 关闭、崩溃残留三种场景前后一致
+
 ## [0.2.2] - 2026-12-09
 
 ### Fixed
