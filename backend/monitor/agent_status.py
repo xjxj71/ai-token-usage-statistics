@@ -4,6 +4,7 @@ Stateless derivation (spec §3.3): running / completed / idle from exact
 signals, last-activity timestamps and best-effort process detection.
 v0.2.2：zcode exact 源可用时双向权威（任务结束立即 completed）；跳变表
 维护 running_since / completed_at（completed 展示窗 2h）。
+v0.2.3：hermes turn 租约同样双向权威 —— 会话/TUI 开着 ≠ 任务在跑。
 No collector ingestion semantics are touched — the ZCode running query
 is a separate read-only path.
 """
@@ -212,14 +213,48 @@ async def _zcode_exact() -> bool | None:
     return running
 
 
-def _hermes_exact_sync(agent: str) -> bool:
-    """open 会话 AND（turn 租约持有 OR 会话级活动 ≤ process 窗）。
+def _hermes_exact_sync(agent: str) -> bool | None:
+    """任务级运行信号：session_turn_leases 是否持有有效 turn 租约。
 
-    open_session_ids 语义是「会话未关闭」（TUI 常驻永不关闭），不能单独
-    作为运行信号；租约覆盖任务执行（含工具间隙），活动门控兜底。
+    Hermes 的 turn 先取租约、再落第一条消息；租约续不上任务就被中断；
+    结束时释放 —— 所以「租约有效」与「任务在跑」等价，且不看 TUI /
+    会话是否开着（open_session_ids 只是「会话未关闭」，常驻 TUI 永不关闭）。
 
-    时钟回拨时本门控向 running 方向 fail-open（活动显得更新、租约显得
-    未过期），偏差以回拨幅度为界，不会造成永久性误报。
+    True = 运行中；False = 租约表可读且无有效租约（任务已结束 —— 权威的
+    「未运行」，调用方不得再被活动/进程兜底翻回 running）；None = 租约信息
+    不可用（旧 schema 无租约表 / 有效期不确定 / 状态读取失败）→ 调用方降级
+    ``_hermes_activity_gate_sync`` 旧路径。
+
+    状态可能被采集快路径冻结（硬崩溃后源库再无写入），租约有效性按当前
+    时刻重估 expires_max：过期残留即 False。时钟回拨时向 running 方向
+    fail-open，偏差以回拨幅度为界，不会造成永久性误报。
+    """
+    from backend.collectors.base import _read_state_file
+
+    try:
+        state = _read_state_file().get(agent, {})
+    except (OSError, ValueError):
+        return None  # 读不到就不冒充权威；旧路径会记录并降级
+    if not isinstance(state, dict):
+        return None
+    leases = state.get("turn_leases")
+    if not isinstance(leases, int) or isinstance(leases, bool):
+        return None
+    if leases <= 0:
+        return False
+    expires_max = state.get("turn_leases_expires_max")
+    if not isinstance(expires_max, (int, float)) or isinstance(expires_max, bool):
+        # 有租约行但有效期不确定（全 NULL 防御态 / 旧状态文件）
+        return None
+    return expires_max > time.time()
+
+
+def _hermes_activity_gate_sync(agent: str) -> bool:
+    """活动门控旧路径：open 会话 AND 会话级活动 ≤ process 窗。
+
+    仅在租约信息不可用时使用。它曾盖在租约之上（租约 OR 活动）：任务
+    结束、租约已释放，只要 TUI 还开着，最近 600s 的消息就把状态再撑
+    600s running —— 即「TUI 常驻就一直运行中」的来源。
     """
     from backend.collectors.base import _read_state_file
 
@@ -227,18 +262,6 @@ def _hermes_exact_sync(agent: str) -> bool:
         state = _read_state_file().get(agent, {})
         if not isinstance(state, dict) or not state.get("open_session_ids"):
             return False
-        leases = state.get("turn_leases")
-        if isinstance(leases, int) and not isinstance(leases, bool) and leases > 0:
-            # 状态可能被采集快路径冻结（硬崩溃后源库再无写入），租约
-            # 有效性必须按当前时刻重估：expires_max 已过期、或缺失
-            # （全 NULL 防御态 / 旧状态文件）→ 不确定，落活动兜底。
-            expires_max = state.get("turn_leases_expires_max")
-            if (
-                isinstance(expires_max, (int, float))
-                and not isinstance(expires_max, bool)
-                and expires_max > time.time()
-            ):
-                return True
         activity = state.get("open_session_activity") or {}
         if not isinstance(activity, dict):
             return False
@@ -328,8 +351,13 @@ async def compute_status() -> list[AgentStatus]:
             authoritative = exact is not None
             exact_running = bool(exact)
         elif name in ("hermes", "hermes-win"):
-            exact_running = await asyncio.to_thread(_hermes_exact_sync, name)
-            authoritative = False
+            # 租约表可读 → 任务级双向权威（任务结束立即 completed）；None
+            # （旧 schema 无租约表）降级活动门控 + activity/process 旧路径
+            exact = await asyncio.to_thread(_hermes_exact_sync, name)
+            authoritative = exact is not None
+            exact_running = exact if authoritative else (
+                await asyncio.to_thread(_hermes_activity_gate_sync, name)
+            )
         else:
             exact_running = False
             authoritative = False

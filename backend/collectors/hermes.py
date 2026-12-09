@@ -403,10 +403,12 @@ class HermesCollector(BaseCollector):
                     )
 
             # Message-level activity of the open sessions — the monitor's
-            # liveness gate (open_session_ids alone only means "session not
-            # closed", which a resident TUI never does).  Deliberately a
-            # separate small query: an older hermes schema without
-            # last_activity_at must not break the ingestion query above.
+            # last-activity hint, and its liveness gate only when turn
+            # leases are unavailable (old schema).  open_session_ids alone
+            # only means "session not closed", which a resident TUI never
+            # does.  Deliberately a separate small query: an older hermes
+            # schema without last_activity_at must not break the ingestion
+            # query above.
             open_activity: dict[str, float] = {}
             if still_open:
                 placeholders = ",".join("?" for _ in still_open)

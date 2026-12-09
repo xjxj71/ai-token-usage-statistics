@@ -464,14 +464,15 @@ def test_hermes_exact_from_collector_state(monkeypatch):
         },
     )
     assert agent_status._hermes_exact_sync("hermes") is True
-    assert agent_status._hermes_exact_sync("hermes-win") is False
+    # 无采集状态（未安装/从未采集）→ 租约信息不可用，不是权威的 False
+    assert agent_status._hermes_exact_sync("hermes-win") is None
 
 
-# ── hermes 精确信号门控矩阵（R2：会话未关闭 ≠ 任务运行中）─────────
+# ── hermes 任务级信号：turn 租约双向权威（TUI 常驻 ≠ 任务运行中）─────────
 
 
 def _hermes_state(monkeypatch, agent_state, now=NOW):
-    """Inject collector state + frozen clock for _hermes_exact_sync."""
+    """Inject collector state + frozen clock for the hermes signal readers."""
     from backend.collectors import base
     from backend.monitor import agent_status
 
@@ -480,24 +481,12 @@ def _hermes_state(monkeypatch, agent_state, now=NOW):
     return agent_status
 
 
-@pytest.mark.unit
-def test_hermes_gate_no_open_sessions(monkeypatch):
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": [], "turn_leases": 3,
-        "open_session_activity": {"s1": NOW - 5},
-    })
-    assert st._hermes_exact_sync("hermes") is False
+# _hermes_exact_sync：租约三态（True 运行中 / False 权威未运行 / None 不可用）
 
 
 @pytest.mark.unit
-def test_hermes_gate_open_only_is_not_running(monkeypatch):
-    """主诉场景：TUI 常驻会话永不关闭，任务早已结束 → 不得声称 running。"""
-    st = _hermes_state(monkeypatch, {"open_session_ids": ["s1"]})
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_lease_overrides_stale_activity(monkeypatch):
+def test_hermes_lease_held_is_running(monkeypatch):
+    """租约覆盖工具间隙：活动再旧，租约有效就是运行中。"""
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 1,
         "turn_leases_expires_max": NOW + 100,
@@ -507,162 +496,300 @@ def test_hermes_gate_lease_overrides_stale_activity(monkeypatch):
 
 
 @pytest.mark.unit
-def test_hermes_gate_zero_leases_fresh_activity(monkeypatch):
+def test_hermes_lease_held_before_session_row_exists(monkeypatch):
+    """首轮任务先取租约、会话行中途回填 → 无 open 会话也必须运行中。"""
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": [], "turn_leases": 1,
+        "turn_leases_expires_max": NOW + 100,
+    })
+    assert st._hermes_exact_sync("hermes") is True
+
+
+@pytest.mark.unit
+def test_hermes_lease_released_task_done_not_running(monkeypatch):
+    """主诉场景：任务结束租约已释放，TUI 仍开着、最后一条消息就在 5 分钟前。
+
+    旧活动门控会再撑 600s running；租约表可读时任务结束即 False（权威）。
+    """
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 0,
+        "turn_leases_expires_max": None,
         "open_session_activity": {"s1": NOW - 300},
     })
-    assert st._hermes_exact_sync("hermes") is True
-
-
-@pytest.mark.unit
-def test_hermes_gate_zero_leases_stale_activity(monkeypatch):
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 0,
-        "open_session_activity": {"s1": NOW - 601},
-    })
     assert st._hermes_exact_sync("hermes") is False
 
 
 @pytest.mark.unit
-def test_hermes_gate_activity_boundary_inclusive(monkeypatch):
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 0,
-        "open_session_activity": {"s1": NOW - 600},
-    })
-    assert st._hermes_exact_sync("hermes") is True
-
-
-@pytest.mark.unit
-def test_hermes_gate_leases_none_fresh_activity(monkeypatch):
-    """租约表缺失（None）→ 降级活动门控。"""
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": None,
-        "open_session_activity": {"s1": NOW - 30},
-    })
-    assert st._hermes_exact_sync("hermes") is True
-
-
-@pytest.mark.unit
-def test_hermes_gate_missing_activity_key(monkeypatch):
-    """旧状态文件过渡期：无活动信息 → 不声称 running。"""
-    st = _hermes_state(monkeypatch, {"open_session_ids": ["s1"], "turn_leases": 0})
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_non_dict_state(monkeypatch):
-    st = _hermes_state(monkeypatch, ["not", "a", "dict"])
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_bool_leases_not_a_lease(monkeypatch):
-    """leases=True（bool）不算租约持有，落回活动门控。"""
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": True,
-        "open_session_activity": {"s1": NOW - 9000},
-    })
-    assert st._hermes_exact_sync("hermes") is False
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": True,
-        "open_session_activity": {"s1": NOW - 30},
-    })
-    assert st._hermes_exact_sync("hermes") is True
-
-
-@pytest.mark.unit
-def test_hermes_gate_activity_values_sanitized(monkeypatch):
-    """bool/字符串活动值不算数；取合法数值的 max。"""
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1", "s2", "s3"], "turn_leases": 0,
-        "open_session_activity": {"s1": True, "s2": "2026-12-08T10:00:00", "s3": NOW - 30},
-    })
-    assert st._hermes_exact_sync("hermes") is True
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 0,
-        "open_session_activity": {"s1": True},
-    })
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_non_dict_activity(monkeypatch):
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 0,
-        "open_session_activity": [NOW - 5],
-    })
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_window_from_settings(monkeypatch):
+def test_hermes_lease_zero_ignores_fresh_activity(monkeypatch):
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 0,
         "open_session_activity": {"s1": NOW - 30},
     })
-    monkeypatch.setattr(settings, "status_process_window_seconds", 10)
     assert st._hermes_exact_sync("hermes") is False
 
 
-# ── 崩溃冻结回归：状态被快路径冻结后，租约有效性必须按当前时刻重估 ──
-
-
 @pytest.mark.unit
-def test_hermes_gate_frozen_state_expired_lease(monkeypatch):
-    """任务中途硬崩溃 → DB 无写入 → 快路径永久冻结状态（leases=1 残留）。
+def test_hermes_lease_expired_residue_is_authoritative_false(monkeypatch):
+    """任务中途硬崩溃 → DB 无写入 → 快路径冻结状态（leases=1 残留）。
 
-    expires_max 已过 → 不得声称 running，落活动兜底（活动陈旧 → False）。
+    expires_max 已过期 → False（权威的「未运行」，不降级回活动兜底）。
     """
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 1,
         "turn_leases_expires_max": NOW + 100,
-        "open_session_activity": {"s1": NOW - 9000},
+        "open_session_activity": {"s1": NOW - 30},
     }, now=NOW + 200)
     assert st._hermes_exact_sync("hermes") is False
 
 
 @pytest.mark.unit
-def test_hermes_gate_lease_expires_max_boundary(monkeypatch):
-    """expires_max == now 视为已过期（> 才算持有），落活动兜底。"""
+def test_hermes_lease_expiry_boundary(monkeypatch):
+    """expires_max == now 视为已过期（> 才算持有）。"""
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 1,
         "turn_leases_expires_max": NOW,
-        "open_session_activity": {"s1": NOW - 9000},
-    })
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_null_expires_max_activity_fallback(monkeypatch):
-    """全 NULL expires 防御态（expires_max=None）→ 不确定，走活动兜底。"""
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 2,
-        "turn_leases_expires_max": None,
-        "open_session_activity": {"s1": NOW - 30},
-    })
-    assert st._hermes_exact_sync("hermes") is True
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 2,
-        "turn_leases_expires_max": None,
-        "open_session_activity": {"s1": NOW - 9000},
-    })
-    assert st._hermes_exact_sync("hermes") is False
-
-
-@pytest.mark.unit
-def test_hermes_gate_missing_expires_max_activity_fallback(monkeypatch):
-    """旧状态文件无 expires_max 键 + leases>0 → 同样落活动兜底。"""
-    st = _hermes_state(monkeypatch, {
-        "open_session_ids": ["s1"], "turn_leases": 1,
-        "open_session_activity": {"s1": NOW - 9000},
     })
     assert st._hermes_exact_sync("hermes") is False
     st = _hermes_state(monkeypatch, {
         "open_session_ids": ["s1"], "turn_leases": 1,
-        "open_session_activity": {"s1": NOW - 30},
+        "turn_leases_expires_max": NOW + 1,
     })
     assert st._hermes_exact_sync("hermes") is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("state", [
+    {"open_session_ids": ["s1"]},                            # 旧状态文件无 leases 键
+    {"open_session_ids": ["s1"], "turn_leases": None},       # 租约表缺失
+    {"open_session_ids": ["s1"], "turn_leases": True},       # bool 不算租约计数
+    {"open_session_ids": ["s1"], "turn_leases": "1"},
+    {"open_session_ids": ["s1"], "turn_leases": 2,
+     "turn_leases_expires_max": None},                       # 全 NULL expires 防御态
+    {"open_session_ids": ["s1"], "turn_leases": 1},          # 旧状态文件无 expires_max
+    {"open_session_ids": ["s1"], "turn_leases": 1,
+     "turn_leases_expires_max": "soon"},
+    {"open_session_ids": ["s1"], "turn_leases": 1,
+     "turn_leases_expires_max": True},
+])
+def test_hermes_lease_unusable_returns_none(monkeypatch, state):
+    """租约信息不可用 → None：调用方降级活动门控旧路径，不冒充权威。"""
+    st = _hermes_state(monkeypatch, state)
+    assert st._hermes_exact_sync("hermes") is None
+
+
+@pytest.mark.unit
+def test_hermes_lease_non_dict_state_returns_none(monkeypatch):
+    st = _hermes_state(monkeypatch, ["not", "a", "dict"])
+    assert st._hermes_exact_sync("hermes") is None
+
+
+@pytest.mark.unit
+def test_hermes_lease_read_error_returns_none(monkeypatch):
+    from backend.collectors import base
+
+    def _boom():
+        raise OSError("state file locked")
+
+    monkeypatch.setattr(base, "_read_state_file", _boom)
+    from backend.monitor import agent_status
+
+    assert agent_status._hermes_exact_sync("hermes") is None
+
+
+# _hermes_activity_gate_sync：仅租约信息不可用（旧 schema）时使用的旧路径
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_no_open_sessions(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": [], "open_session_activity": {"s1": NOW - 5},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_open_only_is_not_running(monkeypatch):
+    """TUI 常驻会话永不关闭，任务早已结束 → 不得声称 running。"""
+    st = _hermes_state(monkeypatch, {"open_session_ids": ["s1"]})
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_fresh_activity(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": {"s1": NOW - 300},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is True
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_stale_activity(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": {"s1": NOW - 601},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_boundary_inclusive(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": {"s1": NOW - 600},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is True
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_missing_activity_key(monkeypatch):
+    """旧状态文件过渡期：无活动信息 → 不声称 running。"""
+    st = _hermes_state(monkeypatch, {"open_session_ids": ["s1"]})
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_values_sanitized(monkeypatch):
+    """bool/字符串活动值不算数；取合法数值的 max。"""
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1", "s2", "s3"],
+        "open_session_activity": {"s1": True, "s2": "2026-12-08T10:00:00", "s3": NOW - 30},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is True
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": {"s1": True},
+    })
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_non_dict_activity(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": [NOW - 5],
+    })
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_window_from_settings(monkeypatch):
+    st = _hermes_state(monkeypatch, {
+        "open_session_ids": ["s1"], "open_session_activity": {"s1": NOW - 30},
+    })
+    monkeypatch.setattr(settings, "status_process_window_seconds", 10)
+    assert st._hermes_activity_gate_sync("hermes") is False
+
+
+@pytest.mark.unit
+def test_hermes_activity_gate_read_error_false(monkeypatch, caplog):
+    """非法 UTF-8（ValueError）/OSError 降级 False，不让 REST 500 或整轮监控中止。"""
+    import logging
+
+    from backend.collectors import base
+
+    def _boom():
+        raise ValueError("invalid start byte")
+
+    monkeypatch.setattr(base, "_read_state_file", _boom)
+    from backend.monitor import agent_status
+
+    with caplog.at_level(logging.WARNING, logger="backend.monitor.agent_status"):
+        assert agent_status._hermes_activity_gate_sync("hermes") is False
+    assert "hermes state read failed" in caplog.text
+
+
+# compute_status 端到端：租约压过活动 / 进程兜底
+
+
+def _wire_hermes_status(monkeypatch, states, *, processes=frozenset(), activity=None):
+    """Point compute_status at one fake hermes-win collector + injected signals."""
+    import time
+
+    from backend.collectors import base, registry
+    from backend.monitor import agent_status
+
+    act = time.time() - 20 if activity is None else activity
+
+    class _FakeCollector:
+        name = "hermes-win"
+
+        def last_activity_hint(self):
+            return act
+
+    async def _db_activity():
+        return {"hermes-win": act}
+
+    async def _zcode_none():
+        return None
+
+    monkeypatch.setattr(registry, "COLLECTORS", [_FakeCollector()])
+    monkeypatch.setattr(base, "_read_state_file", lambda: states)
+    monkeypatch.setattr(agent_status, "_db_last_activity", _db_activity)
+    monkeypatch.setattr(agent_status, "_zcode_exact", _zcode_none)
+    monkeypatch.setattr(agent_status, "_scan_processes_sync", lambda: set(processes))
+    monkeypatch.setattr(type(settings), "is_wsl_running", lambda self: True)
+    return agent_status
+
+
+@pytest.mark.unit
+async def test_compute_status_hermes_task_done_tui_open_is_completed(transitions, monkeypatch):
+    """端到端主诉：任务结束（租约释放）、TUI 与网关常驻、最后一条消息 20s 前。
+
+    修复前三路都会把状态撑在 running：活动门控（exact）、activity 90s、
+    网关进程命中 hermes 的 process 600s。租约可读 → 立即 completed。
+    """
+    import time
+
+    now = time.time()
+    st = _wire_hermes_status(monkeypatch, {"hermes-win": {
+        "open_session_ids": ["s1"], "turn_leases": 0,
+        "turn_leases_expires_max": None,
+        "open_session_activity": {"s1": now - 20},
+    }}, processes={"hermes-win"})
+
+    (s,) = await st.compute_status()
+    assert (s.state, s.source) == ("completed", "activity")
+    assert s.completed_at is not None
+    assert s.running_since is None
+
+
+@pytest.mark.unit
+async def test_compute_status_hermes_lease_release_flips_running_at_once(transitions, monkeypatch):
+    """任务运行 → 结束释放租约：TUI 不关、消息仍是新的，状态也当场转 completed。"""
+    import time
+
+    now = time.time()
+    state = {
+        "open_session_ids": ["s1"], "turn_leases": 1,
+        "turn_leases_expires_max": now + 300,
+        "open_session_activity": {"s1": now - 20},
+    }
+    st = _wire_hermes_status(monkeypatch, {"hermes-win": state}, processes={"hermes-win"})
+
+    (s1,) = await st.compute_status()
+    assert (s1.state, s1.source) == ("running", "exact")
+    assert s1.running_since is not None
+    assert s1.completed_at is None
+
+    state["turn_leases"] = 0
+    state["turn_leases_expires_max"] = None
+    (s2,) = await st.compute_status()
+    assert (s2.state, s2.source) == ("completed", "activity")
+    assert s2.completed_at is not None
+    assert s2.running_since is None
+
+
+@pytest.mark.unit
+async def test_compute_status_hermes_without_lease_table_keeps_activity_gate(
+    transitions, monkeypatch,
+):
+    """旧 schema 无租约表 → 降级旧路径：会话活动门控 + activity/process 照旧。"""
+    import time
+
+    now = time.time()
+    st = _wire_hermes_status(monkeypatch, {"hermes-win": {
+        "open_session_ids": ["s1"], "turn_leases": None,
+        "open_session_activity": {"s1": now - 20},
+    }})
+
+    (s,) = await st.compute_status()
+    assert (s.state, s.source) == ("running", "exact")
 
 
 @pytest.mark.unit
@@ -1012,7 +1139,8 @@ async def test_compute_status_wsl_stopped_clears_running_transition(client, quie
 
 @pytest.mark.unit
 def test_hermes_exact_unreadable_state_degrades(monkeypatch):
-    """状态文件不可读/非法 UTF-8：降级 False，不让 REST 500 或整轮中止。"""
+    """状态文件不可读/非法 UTF-8：租约读取器不冒充权威（None），旧路径接手
+    并降级 False，不让 REST 500 或整轮中止。"""
     from backend.collectors import base
     from backend.monitor import agent_status
 
@@ -1021,7 +1149,8 @@ def test_hermes_exact_unreadable_state_degrades(monkeypatch):
             raise exc
 
         monkeypatch.setattr(base, "_read_state_file", broken)
-        assert agent_status._hermes_exact_sync("hermes") is False
+        assert agent_status._hermes_exact_sync("hermes") is None
+        assert agent_status._hermes_activity_gate_sync("hermes") is False
 
 
 @pytest.mark.unit
