@@ -211,6 +211,27 @@ def test_parse_coding_plan_error_shapes():
     assert p._parse_coding_plan_response("not-a-dict") is None               # type: ignore[arg-type]
 
 
+@pytest.mark.unit
+def test_parse_coding_plan_records_upstream_error():
+    """``success: false`` 的 msg/code 必须留痕——否则鉴权失败在界面上
+    读起来像解析 bug。错误码 1000（身份验证失败）附带 API Key 提示。"""
+    p = _zhipu_pro()
+    live = {"code": 1000, "msg": "身份验证失败。", "success": False}
+    assert p._parse_coding_plan_response(live) is None
+    assert p._api_error is not None
+    assert "身份验证失败" in p._api_error and "1000" in p._api_error
+    assert "API Key" in p._api_error
+
+    # 其它错误码：只带 msg + code，不误加 API Key 提示
+    assert p._parse_coding_plan_response(
+        {"code": 1113, "msg": "余额不足", "success": False}) is None
+    assert p._api_error == "余额不足（code 1113）"
+
+    # 上一次的错误不得泄漏到之后真正无法解析的响应
+    assert p._parse_coding_plan_response({"success": True}) is None
+    assert p._api_error is None
+
+
 @pytest.mark.asyncio
 async def test_fetch_via_api_key_success():
     p = _zhipu_pro()
@@ -248,6 +269,26 @@ async def test_fetch_via_api_key_falls_back_on_unparseable_body():
         snap = await p._fetch_via_api_key("fake" * 8 + ".key")
     assert snap.source == "estimate"
     assert snap.error is not None
+
+
+@pytest.mark.asyncio
+async def test_fetch_via_api_key_surfaces_auth_failure():
+    """上游 200 + ``success:false``（code 1000）→ 估算模式，且错误里能看到
+    真实原因而不是「响应无法解析」。"""
+    p = _zhipu_pro()
+    estimate = QuotaSnapshot(provider="zhipu", display_name="x", plan_name="Pro",
+                             source="estimate")
+    live = {"code": 1000, "msg": "身份验证失败。", "success": False}
+    with (
+        patch.object(ZhipuQuotaProvider, "_http_get", AsyncMock(return_value=live)),
+        patch.object(ZhipuQuotaProvider, "_estimate", AsyncMock(return_value=estimate)),
+    ):
+        snap = await p._fetch_via_api_key("fake" * 8 + ".key")
+    assert snap.source == "estimate"
+    assert snap.error is not None
+    assert "身份验证失败" in snap.error and "1000" in snap.error
+    assert "API Key" in snap.error
+    assert "无法解析" not in snap.error
 
 
 @pytest.mark.asyncio

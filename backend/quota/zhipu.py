@@ -62,6 +62,9 @@ class ZhipuQuotaProvider(QuotaProvider):
         # "credits" = 当前积分制套餐; "prompts" = 历史 V2 prompt 制套餐.
         # auto: 从用量接口的 limits[].type 推断，未识别前默认按积分制展示。
         self._detected_mode: str = ""
+        # 上游 ``success: false`` 时由解析函数记下的原因（msg + code）。
+        # 没有它，鉴权失败会在界面上显示成「响应无法解析」。
+        self._api_error: str | None = None
 
     @property
     def plan_type(self) -> str:
@@ -141,11 +144,20 @@ class ZhipuQuotaProvider(QuotaProvider):
 
         snapshot = self._parse_coding_plan_response(body)
         if snapshot is None:
-            logger.warning(
-                "Zhipu coding-plan response unparseable, falling back to estimate"
-            )
+            if self._api_error:
+                logger.warning(
+                    "Zhipu coding-plan API error, falling back to estimate: %s",
+                    self._api_error,
+                )
+                error = f"Coding Plan 接口返回错误：{self._api_error}，已回退估算模式"
+            else:
+                logger.warning(
+                    "Zhipu coding-plan response unparseable (keys=%s), falling back to estimate",
+                    list(body)[:8] if isinstance(body, dict) else type(body).__name__,
+                )
+                error = "Coding Plan 接口响应无法解析，已回退估算模式"
             snapshot = await self._estimate()
-            snapshot.error = "Coding Plan 接口响应无法解析，已回退估算模式"
+            snapshot.error = error
         return snapshot
 
     def _parse_coding_plan_response(self, body: dict) -> QuotaSnapshot | None:
@@ -168,10 +180,19 @@ class ZhipuQuotaProvider(QuotaProvider):
         absolute numbers, so used/total are back-computed from the plan
         limits — the resulting *ratio* equals percentage/100 exactly.
         """
+        self._api_error = None
         if not isinstance(body, dict):
             return None
         if body.get("success") is False:
-            logger.warning("Zhipu coding-plan API error: %s", body.get("msg"))
+            msg = str(body.get("msg") or "").strip()
+            code = body.get("code")
+            logger.warning("Zhipu coding-plan API error: %s (code=%s)", msg, code)
+            self._api_error = msg or "未知错误"
+            if code is not None:
+                self._api_error += f"（code {code}）"
+            # 智谱错误码 1000：API Key 不正确或已过期。
+            if code == 1000 or "身份验证" in msg:
+                self._api_error += "，API Key 无效或已过期，请在设置中重新填写"
             return None
         data = body.get("data")
         if not isinstance(data, dict):
