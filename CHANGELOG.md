@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- **小米 Token Plan 始终 404**：平台从 `platform.xiaomimimo.com` 迁到 `mimo.mi.com/platform`，旧域名对所有请求回 302 且跳转地址丢掉 `/tokenPlan/…` 后缀，程序跟随跳转后落到 404——更新 Cookie 也无效，卡片上只显示「HTTP Error 404」。接口改指向新域名，且不再自动跟随跳转；接口失败时卡片直接显示可读原因（401 → 提示重新登录 `mimo.mi.com` 取 Cookie，3xx → 提示平台地址变更），HTTP 200 但业务 `code` 非零的响应不再被解析成「Unknown 套餐、已用 0」
 - **OpenClaw 重复计数**：`sessions.json` 的 `inputTokens` 等是会话累计计数器，旧采集器每次 `updatedAt` 前进就插一行全量，活跃会话被按更新次数倍数计入。现改为按会话状态推导增量（与 Hermes 同口径）；配套 `user_version=3` 一次性迁移，存量行按会话保留最新快照（真实库副本演练逐 agent 总量零偏差，迁移前自动备份）
 - **Hermes 漏采**：快速路径只 stat 主库 mtime/size，WAL 模式下两次 checkpoint 之间的写入全部被跳过。签名纳入 `-wal`（与 zcode 一致），hermes / hermes-win 同修
 - **保留期双重计数**：归档会删掉 Hermes 开放会话的旧小时行，而采集器每轮从 `session_marks` 重写全部小时行 → 同一用量同时存在于两表被 UNION 重复计入。归档/删除现跳过未结束（`raw_data` 无 `"ended": true`）的 hermes 行；归档成本对上报实际花费的 agent（hanako/hermes/openclaw）保留存储值，不再一律按目录价重算
@@ -124,6 +123,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复新模型自动入库时一律以 0 价插入、挡住 YAML 已配置定价的问题（`glm-5.3` 费用显示为 0 的根因）；已有 0 价行可通过定价表或 API 修正
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
+
+## [0.2.4] - 2026-12-16
+
+### Fixed
+- **小米 Token Plan 始终 404**：平台从 `platform.xiaomimimo.com` 迁到 `mimo.mi.com/platform`，旧域名对所有请求回 302 且跳转地址丢掉 `/tokenPlan/…` 后缀，程序跟随跳转后落到 404——更新 Cookie 也无效，卡片上只显示「HTTP Error 404」。接口改指向新域名，且不再自动跟随跳转；接口失败时卡片直接显示可读原因（401 → 提示重新登录 `mimo.mi.com` 取 Cookie，3xx → 提示平台地址变更），HTTP 200 但业务 `code` 非零的响应不再被解析成「Unknown 套餐、已用 0」
 
 ## [0.2.3] - 2026-12-10
 
