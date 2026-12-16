@@ -270,31 +270,49 @@ def _build_where(
     from_ts: str | None = None,
     to_ts: str | None = None,
     session_id: str | None = None,
+    q: str | None = None,
+    prefix: str = "",
 ) -> tuple[list[str], list[str | int]]:
+    """WHERE clauses shared by every usage query.
+
+    ``prefix`` qualifies the column names (e.g. ``"t."``) for queries that join
+    other tables — ``model_pricing`` has a ``model`` column too, so an unqualified
+    ``model IN (...)`` is ambiguous there.
+
+    ``q`` is a free-text search over agent / model / project / session_id.
+    """
     clauses: list[str] = []
     params: list[str | int] = []
 
     if agents:
         placeholders = ",".join("?" for _ in agents)
-        clauses.append(f"agent IN ({placeholders})")
+        clauses.append(f"{prefix}agent IN ({placeholders})")
         params.extend(agents)
     if models:
         placeholders = ",".join("?" for _ in models)
-        clauses.append(f"model IN ({placeholders})")
+        clauses.append(f"{prefix}model IN ({placeholders})")
         params.extend(models)
     if projects:
         placeholders = ",".join("?" for _ in projects)
-        clauses.append(f"project IN ({placeholders})")
+        clauses.append(f"{prefix}project IN ({placeholders})")
         params.extend(projects)
     if session_id:
-        clauses.append("session_id = ?")
+        clauses.append(f"{prefix}session_id = ?")
         params.append(session_id)
     if from_ts:
-        clauses.append("timestamp >= ?")
+        clauses.append(f"{prefix}timestamp >= ?")
         params.append(from_ts)
     if to_ts:
-        clauses.append("timestamp < ?")
+        clauses.append(f"{prefix}timestamp < ?")
         params.append(to_ts)
+    if q and q.strip():
+        # LIKE wildcards typed by the user are matched literally
+        needle = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        columns = ("agent", "model", "project", "session_id")
+        clauses.append(
+            "(" + " OR ".join(f"{prefix}{c} LIKE ? ESCAPE '\\'" for c in columns) + ")"
+        )
+        params.extend([needle] * len(columns))
 
     where = " AND ".join(clauses)
     return ([where] if where else []), params
@@ -408,12 +426,17 @@ async def fetch_usage_page(
     from_ts: str | None = None,
     to_ts: str | None = None,
     session_id: str | None = None,
+    q: str | None = None,
 ) -> tuple[list[TokenRecord], int]:
-    wheres, params = _build_where(agents, models, projects, from_ts, to_ts, session_id)
+    # This query LEFT JOINs model_pricing (which also has a ``model`` column):
+    # every filter column must be qualified with the usage table's alias.
+    wheres, params = _build_where(
+        agents, models, projects, from_ts, to_ts, session_id, q=q, prefix="t."
+    )
     where_sql = f"WHERE {' AND '.join(wheres)}" if wheres else ""
 
     total_row = await db.execute_fetchall(
-        f"SELECT COUNT(*) as cnt FROM token_usage {where_sql}", params
+        f"SELECT COUNT(*) as cnt FROM token_usage t {where_sql}", params
     )
     total = total_row[0]["cnt"]
 
@@ -456,6 +479,30 @@ async def fetch_usage_page(
     return records, total
 
 
+async def fetch_agent_row_stats(db: aiosqlite.Connection) -> dict[str, dict]:
+    """Per-agent row count and newest timestamp — the recency input for the
+    data-source health panel."""
+    rows = await db.execute_fetchall(
+        "SELECT agent, COUNT(*) AS count, MAX(timestamp) AS newest FROM token_usage GROUP BY agent"
+    )
+    return {r["agent"]: {"count": r["count"], "newest": r["newest"]} for r in rows}
+
+
+async def fetch_model_usage_stats(db: aiosqlite.Connection) -> dict[str, dict]:
+    """Per-model record count, stored cost and newest timestamp (archived rows
+    included) — lets the pricing page show used models first."""
+    source = await _usage_source(db)
+    rows = await db.execute_fetchall(
+        f"""SELECT model, COUNT(*) AS records, COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                   MAX(timestamp) AS last_used
+            FROM {source} GROUP BY model"""
+    )
+    return {
+        r["model"]: {"records": r["records"], "cost_usd": r["cost_usd"], "last_used": r["last_used"]}
+        for r in rows
+    }
+
+
 async def fetch_distinct_agents(db: aiosqlite.Connection) -> list[str]:
     source = await _usage_source(db)
     rows = await db.execute_fetchall(f"SELECT DISTINCT agent FROM {source} ORDER BY agent")
@@ -491,6 +538,19 @@ class SessionRow:
     reasoning_tokens: int
     cost_usd: float
     call_count: int
+    # 派生字段：四类 token 合计、首末请求间隔（秒）、缓存命中率
+    total_tokens: int = 0
+    duration_seconds: float = 0.0
+    cache_ratio: float = 0.0
+
+
+# 会话列表可排序的列 → ORDER BY 表达式（均为降序）。键来自查询参数，必须走白名单。
+SESSION_SORTS: dict[str, str] = {
+    "last_activity": "last_ts DESC",
+    "tokens": "total_tokens DESC",
+    "cost": "cost_usd DESC",
+    "requests": "call_count DESC",
+}
 
 
 async def fetch_sessions_page(
@@ -502,16 +562,18 @@ async def fetch_sessions_page(
     projects: list[str] | None = None,
     from_ts: str | None = None,
     to_ts: str | None = None,
+    sort: str = "last_activity",
 ) -> tuple[list[SessionRow], int]:
     """Aggregate usage per (agent, session_id) for the session drill-down view.
 
-    Records without a session_id are excluded; sessions are ordered by most
-    recent activity.  Cost is recomputed through the pricing join like every
-    other read path.
+    Records without a session_id are excluded; ``sort`` selects one of
+    :data:`SESSION_SORTS` (default: most recent activity first). Cost is
+    recomputed through the pricing join like every other read path.
     """
     wheres, params = _build_where(agents, models, projects, from_ts, to_ts)
     clauses = list(wheres) + ["t.session_id != ''"]
     where_sql = f"WHERE {' AND '.join(clauses)}"
+    order_sql = SESSION_SORTS.get(sort, SESSION_SORTS["last_activity"])
 
     total_row = await db.execute_fetchall(
         f"""SELECT COUNT(*) as cnt FROM (
@@ -540,34 +602,51 @@ async def fetch_sessions_page(
                    t.cache_read_tokens * COALESCE(p.cache_read_price, 0) / 1000000.0 +
                    t.cache_write_tokens* COALESCE(p.cache_write_price,0) / 1000000.0
                ) as cost_usd,
-               COUNT(*) as call_count
+               COUNT(*) as call_count,
+               SUM(t.input_tokens + t.output_tokens + t.cache_read_tokens + t.cache_write_tokens) as total_tokens
            FROM token_usage t
            LEFT JOIN model_pricing p ON t.model = p.model
            {where_sql}
            GROUP BY t.agent, t.session_id
-           ORDER BY last_ts DESC
+           ORDER BY {order_sql}
            LIMIT ? OFFSET ?""",
         params + [limit, offset],
     )
 
-    sessions = [
-        SessionRow(
-            agent=r["agent"],
-            session_id=r["session_id"],
-            project=r["project"] or "",
-            models=[m for m in (r["models"] or "").split(",") if m],
-            first_ts=r["first_ts"],
-            last_ts=r["last_ts"],
-            input_tokens=r["input_tokens"],
-            output_tokens=r["output_tokens"],
-            cache_read_tokens=r["cache_read_tokens"],
-            cache_write_tokens=r["cache_write_tokens"],
-            reasoning_tokens=r["reasoning_tokens"] or 0,
-            cost_usd=round(r["cost_usd"], 6),
-            call_count=r["call_count"],
+    def _epoch(ts: str) -> float | None:
+        try:
+            parsed = datetime.fromisoformat(ts)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
+
+    sessions = []
+    for r in rows:
+        first_epoch, last_epoch = _epoch(r["first_ts"]), _epoch(r["last_ts"])
+        tok = r["total_tokens"] or 0
+        cache = (r["cache_read_tokens"] or 0) + (r["cache_write_tokens"] or 0)
+        sessions.append(
+            SessionRow(
+                agent=r["agent"],
+                session_id=r["session_id"],
+                project=r["project"] or "",
+                models=[m for m in (r["models"] or "").split(",") if m],
+                first_ts=r["first_ts"],
+                last_ts=r["last_ts"],
+                input_tokens=r["input_tokens"],
+                output_tokens=r["output_tokens"],
+                cache_read_tokens=r["cache_read_tokens"],
+                cache_write_tokens=r["cache_write_tokens"],
+                reasoning_tokens=r["reasoning_tokens"] or 0,
+                cost_usd=round(r["cost_usd"], 6),
+                call_count=r["call_count"],
+                total_tokens=tok,
+                duration_seconds=max(0.0, last_epoch - first_epoch) if first_epoch is not None and last_epoch is not None else 0.0,
+                cache_ratio=round(cache / tok, 4) if tok > 0 else 0.0,
+            )
         )
-        for r in rows
-    ]
     return sessions, total
 
 

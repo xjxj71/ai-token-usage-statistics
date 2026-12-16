@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import Sequence
 
+from backend.collectors import health
 from backend.collectors.base import BaseCollector
 from backend.collectors.claude_code import ClaudeCodeCollector
 from backend.collectors.codex import CodexCollector
@@ -25,9 +26,14 @@ def _notify_sse(total_new: int) -> None:
     """Notify SSE listeners that new records are available."""
     if total_new <= 0:
         return
+    _notify_sse_event({"type": "new_records"})
+
+
+def _notify_sse_event(payload: dict) -> None:
+    """Fan out one typed SSE event; the stream module may not be imported in tests."""
     try:
-        from backend.api.stream import notify_new_records
-        notify_new_records()
+        from backend.api.stream import notify_event
+        notify_event(payload)
     except Exception:
         logger.debug("SSE notification failed (stream module may not be loaded)", exc_info=True)
 
@@ -63,13 +69,19 @@ async def run_collection_cycle() -> int:
     hour rows, dedup'd inserts), and those must not trigger SSE ``new_records``
     — a browser tab left open for days would refetch the whole dashboard on
     every 5s poll for nothing.
+
+    Every collector's outcome is also fed to the health module; a collector
+    entering or leaving the error state is pushed to SSE clients as
+    ``collector_status`` so the data-source panel updates without polling.
     """
     db = await get_db()
     total_new = 0
+    failing_before = health.failing_names()
 
     for collector in COLLECTORS:
         try:
             records: Sequence[TokenRecord] = await collector.collect()
+            changed = 0
             if records:
                 before = db.total_changes
                 if collector.upsert_mode:
@@ -82,9 +94,15 @@ async def run_collection_cycle() -> int:
                     "Collected %d records from %s (%d rows changed)",
                     len(records), collector.name, changed,
                 )
-        except Exception:
+            health.record_success(collector.name, len(records), changed)
+        except Exception as exc:
             logger.exception("Collector %s failed", collector.name)
+            health.record_failure(collector.name, exc)
 
+    health.record_cycle()
+    failing_after = health.failing_names()
+    if failing_after != failing_before:
+        _notify_sse_event({"type": "collector_status", "errors": sorted(failing_after)})
     return total_new
 
 

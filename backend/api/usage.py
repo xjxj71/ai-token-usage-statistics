@@ -22,6 +22,7 @@ async def get_usage(
     range_key: str | None = Query(None, alias="range"),
     from_date: str | None = Query(None, alias="from"),
     to_date: str | None = Query(None, alias="to"),
+    q: str | None = Query(None, max_length=120, description="搜索 Agent / 模型 / 项目 / 会话 ID"),
 ):
     db = await db_module.get_db()
 
@@ -45,6 +46,7 @@ async def get_usage(
         session_id=session_id,
         from_ts=from_ts,
         to_ts=to_ts,
+        q=q,
     )
 
     return {

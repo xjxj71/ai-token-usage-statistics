@@ -15,6 +15,8 @@ from backend import paths
 from backend.api import (
     agent_status,
     cache_ratio,
+    collectors,
+    heatmap,
     maintenance,
     models,
     quota,
@@ -47,6 +49,7 @@ class FrontendStaticFiles(StaticFiles):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 from backend.pricing.refresh import start_pricing_loop, stop_pricing_loop
+from backend.quota.alerts import start_alert_loop, stop_alert_loop
 from backend.quota.multipliers import start_refresh_loop, stop_refresh_loop
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,8 @@ async def lifespan(app: FastAPI):
     start_refresh_loop()
     # 模型定价每日自动刷新（当天手动刷新过则跳过）；启动即检查一次。
     start_pricing_loop()
+    # 套餐额度预警：后台定时刷新套餐余量并检查阈值，面板不开也能收到托盘提醒。
+    start_alert_loop()
 
     # Warm the exchange-rate cache in the background; failures fall back to
     # the configured static rate, so nothing needs to be awaited or surfaced.
@@ -77,6 +82,7 @@ async def lifespan(app: FastAPI):
     warmup_task = asyncio.create_task(_warm_rate())
     yield
     warmup_task.cancel()
+    stop_alert_loop()
     stop_pricing_loop()
     stop_refresh_loop()
     stop_maintenance()
@@ -136,12 +142,14 @@ def create_app() -> FastAPI:
     app.include_router(models.router, prefix="/api")
     app.include_router(stream.router, prefix="/api")
     app.include_router(trend.router, prefix="/api")
+    app.include_router(heatmap.router, prefix="/api")
     app.include_router(cache_ratio.router, prefix="/api")
     app.include_router(quota.router, prefix="/api")
     app.include_router(report.router, prefix="/api")
     app.include_router(maintenance.router, prefix="/api")
     app.include_router(widget.router, prefix="/api")
     app.include_router(agent_status.router, prefix="/api")
+    app.include_router(collectors.router, prefix="/api")
 
     frontend_dist = paths.frontend_dist()
     if frontend_dist.exists():

@@ -1,14 +1,29 @@
 <script lang="ts">
   import { uiState, toggleCollapsed, type ViewId } from "../ui.svelte.ts";
+  import type { CollectorHealthResponse } from "../api/client";
 
   interface Props {
     current: string;
     onNavigate: (view: ViewId) => void;
     sseConnected: boolean;
     version?: string;
+    /** 数据源健康摘要：底部状态行（顶栏已有连接状态，这里不再重复） */
+    health?: CollectorHealthResponse | null;
   }
 
-  let { current, onNavigate, sseConnected, version = "" }: Props = $props();
+  let { current, onNavigate, sseConnected, version = "", health = null }: Props = $props();
+
+  const errorCount = $derived(health?.summary.error ?? 0);
+  const hasProblem = $derived(
+    errorCount > 0 || !!health?.cycle_stalled || (!!health && !health.polling_active),
+  );
+  const healthText = $derived.by(() => {
+    if (!health) return "数据源状态加载中";
+    if (health.cycle_stalled) return "采集循环已停滞";
+    if (!health.polling_active) return "采集循环未运行";
+    if (errorCount > 0) return `${errorCount} 个数据源异常`;
+    return `采集正常 · ${health.summary.ok + health.summary.idle} 个数据源`;
+  });
 
   const ITEMS: { id: ViewId; label: string; icon: string }[] = [
     { id: "overview", label: "概览", icon: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>' },
@@ -64,9 +79,15 @@
   </button>
 
   <div class="side-foot">
-    <div class="sse" class:off={!sseConnected}>
-      <span class="sse-dot"></span>{sseConnected ? "实时连接" : "连接断开"}
-    </div>
+    <button
+      class="ds-summary"
+      class:bad={hasProblem}
+      class:pending={!health}
+      onclick={() => onNavigate("data")}
+      title="查看数据源状态"
+    >
+      <span class="ds-dot" class:bad={hasProblem}></span>{healthText}
+    </button>
     {#if version}<div class="ver">v{version}</div>{/if}
   </div>
 </aside>
@@ -146,15 +167,43 @@
   @keyframes pulse-dot { 50% { opacity: .4; } }
   .side-foot {
     margin-top: auto;
-    padding: 10px 12px 0;
-    font-size: 10px;
+    padding: 10px 4px 0;
+    font-size: 10.5px;
     color: var(--text-3);
   }
-  .sse { display: flex; align-items: center; gap: 6px; color: var(--green); margin-bottom: 4px; }
-  .sse.off { color: var(--red); }
-  .sse-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse-dot 2s infinite; }
-  .sse.off .sse-dot { animation: none; }
-  .ver { color: var(--text-3); }
+  /* 数据源摘要：点击跳到数据管理页的完整面板 */
+  .ds-summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: 10.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background .2s, border-color .2s, color .2s;
+  }
+  .ds-summary:hover { background: rgba(var(--primary-rgb), .08); border-color: var(--border); color: var(--text); }
+  .ds-summary.pending { color: var(--text-3); }
+  .ds-summary.bad { color: var(--red); }
+  .ds-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 6px var(--green);
+    animation: pulse-dot 2s infinite;
+    flex: none;
+    transition: background .25s, box-shadow .25s;
+  }
+  .ds-dot.bad { background: var(--red); box-shadow: 0 0 6px var(--red); animation-duration: 1s; }
+  .ds-summary.pending .ds-dot { background: var(--text-3); box-shadow: none; animation: none; }
+  .ver { color: var(--text-3); padding-left: 8px; }
 
   .collapse-btn {
     margin-top: 12px;

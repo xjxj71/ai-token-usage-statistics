@@ -23,8 +23,23 @@
     return n.toLocaleString();
   }
 
-  function truncate(name: string, max = 18): string {
-    return name.length > max ? name.slice(0, max) + "..." : name;
+  /** 长项目名保留首尾（尾段最能区分），避免「ai-token-usage-sta…」看不出是哪个项目；
+   *  首尾都尽量在分隔符处断开，不把一个词切成两半 */
+  function truncate(name: string, max = 24): string {
+    if (name.length <= max) return name;
+    const cut = (s: string, from: number): number => {
+      for (let i = from; i > 2; i--) if ("-_./ ".includes(s[i])) return i;
+      return from;
+    };
+    let head = cut(name, Math.floor(max * 0.4));
+    let tailStart = name.length - (max - 1 - head);
+    for (let i = tailStart; i < name.length - 3; i++) if ("-_./ ".includes(name[i])) { tailStart = i + 1; break; }
+    // 两侧都收得太多时回退为固定比例，保证至少保留一半字符
+    if (head + (name.length - tailStart) < max * 0.6) {
+      head = Math.floor((max - 1) / 2);
+      tailStart = name.length - (max - 1 - head);
+    }
+    return name.slice(0, head) + "…" + name.slice(tailStart);
   }
 
   /** 条目少时压缩图高，避免单根柱子显得空旷；containLabel 会自动容纳较长的类目标签 */
@@ -66,10 +81,12 @@
       grid: { left: "4%", right: "12%", bottom: "4%", top: "4%", containLabel: true },
       xAxis: {
         type: "value",
+        splitNumber: 4,
         splitLine: { lineStyle: { color: P.split } },
         axisLabel: {
           color: P.text3,
           fontSize: 11,
+          hideOverlap: true,
           formatter: (v: number) => {
             if (v >= 1e4) return (v / 1e4) + "万";
             return String(v);

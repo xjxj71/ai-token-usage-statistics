@@ -7,15 +7,21 @@ balance from the vendor's internal web API.
 
 from __future__ import annotations
 
+import calendar
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Window lengths of the plans' known periods (QuotaWindow.period_seconds).
+FIVE_HOURS = 5 * 3600.0
+SEVEN_DAYS = 7 * 86400.0
+
 # Re-exported for convenience — consumers serialise multipliers via to_dict().
-__all__ = ["ModelMultiplier", "QuotaProvider", "QuotaSnapshot", "QuotaWindow"]
+__all__ = ["FIVE_HOURS", "SEVEN_DAYS", "ModelMultiplier", "QuotaProvider", "QuotaSnapshot", "QuotaWindow"]
 
 
 @dataclass
@@ -27,6 +33,9 @@ class QuotaWindow:
     unit: str = "prompts"  # "prompts" | "credits" | "tokens"
     reset_at: str | None = None  # ISO-8601 timestamp when the window resets
     label: str | None = None  # 自定义窗口标签（如百炼席位名），None 时前端按 provider 推断
+    # Length of one period in seconds; needed to turn (used, reset_at) into a
+    # pace forecast. None = unknown, no forecast for this window.
+    period_seconds: float | None = None
 
     @property
     def remaining(self) -> float:
@@ -36,6 +45,20 @@ class QuotaWindow:
     def ratio(self) -> float:
         """Usage ratio 0.0–1.0."""
         return self.used / self.total if self.total > 0 else 0.0
+
+
+def month_length_seconds(end: datetime) -> float | None:
+    """Seconds in the calendar month that ends at ``end`` (same day-of-month).
+
+    Billing periods that end on a fixed day of the month are one calendar
+    month long — 28 to 31 days — not a fixed 30.
+    """
+    if end.month == 1:
+        start = end.replace(year=end.year - 1, month=12)
+    else:
+        prev_month_days = calendar.monthrange(end.year, end.month - 1)[1]
+        start = end.replace(month=end.month - 1, day=min(end.day, prev_month_days))
+    return (end - start).total_seconds()
 
 
 @dataclass

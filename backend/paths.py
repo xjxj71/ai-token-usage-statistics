@@ -88,6 +88,16 @@ def collector_state_path() -> Path:
     return data_dir() / "collector_state.json"
 
 
+def collector_health_path() -> Path:
+    """Per-collector outcome history for the data-source health panel."""
+    return data_dir() / "collector_health.json"
+
+
+def quota_alerts_path() -> Path:
+    """Which quota thresholds were already announced in the current period."""
+    return data_dir() / "quota_alerts.json"
+
+
 def app_log_path() -> Path:
     return data_dir() / "app.log"
 

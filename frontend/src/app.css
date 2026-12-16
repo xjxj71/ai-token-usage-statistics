@@ -32,6 +32,8 @@
     --green-rgb: 16, 185, 129;
     --on-primary: #fff;
     --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.4);
+    /* 吸顶顶栏高度：表头等吸顶元素以此为偏移 */
+    --topbar-h: 75px;
 
     /* ECharts 分类色板 */
     --chart-1: #6366F1;

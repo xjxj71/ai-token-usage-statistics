@@ -49,6 +49,9 @@ export interface UsageResponse {
   page: number;
 }
 
+/** 会话列表的服务端排序键 */
+export type SessionSort = "last_activity" | "tokens" | "cost" | "requests";
+
 export interface SessionItem {
   agent: string;
   session_id: string;
@@ -63,6 +66,14 @@ export interface SessionItem {
   reasoning_tokens: number;
   cost_usd: number;
   call_count: number;
+  /** 四类 token 合计 */
+  total_tokens?: number;
+  /** 首末请求间隔（秒） */
+  duration_seconds?: number;
+  /** 缓存读取 / (输入 + 缓存)，与缓存率图表同一口径 */
+  cache_ratio?: number;
+  /** running = 所属 Agent 正在运行且这是它最新的会话；recent = 10 分钟内有活动 */
+  activity?: "running" | "recent" | "ended";
 }
 
 export interface SessionsResponse {
@@ -121,6 +132,19 @@ export interface CacheRatioResponse {
 
 // ── Quota Monitoring ──────────────────────────────────────
 
+export interface QuotaForecast {
+  /** unknown = 周期刚开始，数据不足 */
+  verdict: "on_track" | "tight" | "over" | "exhausted" | "unknown";
+  period_hours: number;
+  /** 本周期已过去的比例 0–1 */
+  elapsed_ratio: number;
+  /** 按当前速度推算到重置时的用量比例 0–1 */
+  projected_ratio: number | null;
+  /** 距离用完的秒数（仅 verdict=over 时有值） */
+  seconds_to_empty: number | null;
+  exhaust_at: string | null;
+}
+
 export interface QuotaWindow {
   used: number;
   total: number;
@@ -129,6 +153,8 @@ export interface QuotaWindow {
   unit: string;
   reset_at: string | null;
   label?: string | null; // 自定义窗口标签（如百炼席位名），缺省时按 provider 推断
+  /** 按当前消耗速度的预测；窗口缺少周期长度或数据不足时为 null */
+  forecast?: QuotaForecast | null;
 }
 
 export interface ModelMultiplier {

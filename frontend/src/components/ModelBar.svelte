@@ -68,11 +68,14 @@
       grid: { left: "4%", right: compact ? "16%" : "12%", bottom: "4%", top: "4%", containLabel: true },
       xAxis: {
         type: "value",
+        splitNumber: 4,
         splitLine: { lineStyle: { color: P.split } },
         axisLabel: {
           show: !compact,
           color: P.text3,
           fontSize: 11,
+          // 刻度按整百取整后间距不均，宽卡里会挤成「1000万2000万」；自动隐藏重叠项
+          hideOverlap: true,
           formatter: (v: number) => {
             if (v >= 1e4) return (v / 1e4) + "万";
             return String(v);

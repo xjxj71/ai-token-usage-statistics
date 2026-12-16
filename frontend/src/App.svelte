@@ -2,8 +2,8 @@
   import { onMount } from "svelte";
   import { uiState, setView } from "./ui.svelte.ts";
   import { cursorGlow } from "./motion";
-  import type { SummaryResponse, UsageResponse, FilterState, TimeRange, TrendResponse, CacheRatioResponse, SessionsResponse, TokenRecord } from "./types";
-  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchAgentStatus, fetchWidgetSettings, updateWidgetSettings, type AgentStatusItem, type WidgetSettings } from "./api/client";
+  import type { SummaryResponse, UsageResponse, FilterState, TimeRange, TrendResponse, CacheRatioResponse, SessionsResponse, TokenRecord, SessionSort } from "./types";
+  import { fetchSummary, fetchUsage, fetchAgents, fetchModels, fetchTrend, fetchCacheRatio, createEventSource, fetchConfig, fetchProjects, fetchSessions, refreshExchangeRate, fetchWithTimeout, fetchAgentStatus, fetchWidgetSettings, updateWidgetSettings, fetchCollectorHealth, type AgentStatusItem, type WidgetSettings, type CollectorHealthResponse } from "./api/client";
   import { syncThemeFromBackend } from "./theme.svelte.ts";
   import { buildParams } from "./api/params";
   import { csvEscape } from "./utils/csv";
@@ -22,6 +22,8 @@
   import Sidebar from "./components/Sidebar.svelte";
   import BentoOverview from "./components/BentoOverview.svelte";
   import LiveMonitor from "./components/LiveMonitor.svelte";
+  import CollectorHealthPanel from "./components/CollectorHealthPanel.svelte";
+  import UsageHeatmap from "./components/UsageHeatmap.svelte";
 
   const view = $derived(uiState.view);
   const VIEW_META: Record<string, { title: string; sub: string }> = {
@@ -34,6 +36,9 @@
     data: { title: "数据管理", sub: "保留策略 · 清理 · 备份" },
   };
   const FILTER_VIEWS = new Set(["overview", "trends", "sessions", "records"]);
+  // 时间范围只对按范围取数的视图有意义；汇率在数据管理页无关，均不再常驻顶栏
+  const RANGE_VIEWS = new Set(["overview", "trends", "sessions", "records", "monitor"]);
+  const RATE_VIEWS = new Set(["overview", "trends", "sessions", "records", "monitor", "pricing"]);
 
   let summary: SummaryResponse | null = $state(null);
   let agentBreakdown: SummaryResponse["breakdown"] = $state([]);
@@ -45,6 +50,12 @@
   let cacheByModel: CacheRatioResponse | null = $state(null);
   let cacheByAgentModel: CacheRatioResponse | null = $state(null);
   let usage: UsageResponse | null = $state(null);
+  // 使用记录的服务端搜索（覆盖整个范围）。结果与实时监控 / 实时动态共用的 usage 分开，
+  // 在记录页搜索不会把另外两个视图的数据一起过滤掉
+  let usageSearch = $state("");
+  let usageSearchResult = $state<UsageResponse | null>(null);
+  let usageSearchSeq = 0;
+  const usageSearching = $derived(usageSearch.trim().length > 0);
   let sessions: SessionsResponse | null = $state(null);
   let agents: string[] = $state([]);
   let models: string[] = $state([]);
@@ -55,8 +66,13 @@
   let pageSize = $state(50);
   let sessionPage = $state(1);
   let sessionPageSize = $state(20);
+  // 会话列表排序（服务端，覆盖整个范围）
+  let sessionSort = $state<SessionSort>("last_activity");
   let sseConnected = $state(false);
   let agentStatuses = $state<AgentStatusItem[]>([]);
+  // 数据源健康：挂载 / 每 60s / SSE collector_status（采集器出错或恢复的瞬间）刷新
+  let collectorHealth = $state<CollectorHealthResponse | null>(null);
+  let healthSeq = 0;
   let loadSeq = 0;
   let usdToCnyRate = $state(7.25); // Default, will be updated from config
   let rateSource = $state("");
@@ -69,12 +85,18 @@
     models: [],
     projects: [],
   });
+  // 单日范围（今日 / 自定义同一天）时记录表只显示时分秒，不必每行重复日期
+  const usageSameDay = $derived(
+    filter.range === "today" || (filter.range === "custom" && !!filter.from && filter.from === filter.to),
+  );
 
   // 与小组件共享的 widget 设置（概览状态卡勾选 agents 写同一份）
   let widgetSettings = $state<WidgetSettings>({ cards: [], agents: [], on_top: true, bounds: null, opacity: 1 });
   // agents=[] 语义为默认（有数据的全部 agent），与 Widget.svelte 一致
   const monitoredAgents = $derived(widgetSettings.agents.length ? widgetSettings.agents : agents);
   const allAgentIds = $derived(agentStatuses.length ? agentStatuses.map((s) => s.agent) : agents);
+  // 当前范围（含已选筛选）内有用量的 Agent：筛选栏常驻这些标签，其余收进「更多」
+  const activeAgentIds = $derived([...new Set(agentBreakdown.map((b) => b.agent))]);
 
   function computeGranularity(): string {
     if (filter.range === "today") return "hour";
@@ -101,7 +123,7 @@
         fetchTrend({ ...params, group_by: "agent", granularity: computeGranularity() }),
         fetchTrend({ ...params, group_by: "model", granularity: computeGranularity() }),
         fetchUsage({ ...params, page: String(currentPage), limit: String(pageSize) }),
-        fetchSessions({ ...params, page: String(sessionPage), limit: String(sessionPageSize) }),
+        fetchSessions({ ...params, page: String(sessionPage), limit: String(sessionPageSize), sort: sessionSort }),
         fetchCacheRatio({ ...params, view: "by_agent" }),
         fetchCacheRatio({ ...params, view: "by_model" }),
         fetchCacheRatio({ ...params, view: "by_agent_model" }),
@@ -118,6 +140,8 @@
       cacheByAgentModel = cacheAM;
       usage = usg;
       sessions = sess;
+      // 筛选 / SSE 刷新后让搜索结果跟上（不阻塞主数据落定）
+      if (usageSearching) void loadUsageSearch(usageSearchResult?.page ?? 1);
     } catch (e: any) {
       if (seq !== loadSeq) return;
       error = e.message || "数据加载失败";
@@ -182,7 +206,37 @@
   function handlePageSizeChange(size: number) {
     pageSize = size;
     currentPage = 1;
+    if (usageSearching) {
+      loadUsageSearch(1);
+      return;
+    }
     loadData(1);
+  }
+
+  async function loadUsageSearch(page: number) {
+    const seq = ++usageSearchSeq;
+    try {
+      const res = await fetchUsage({
+        ...buildParams(filter),
+        page: String(page),
+        limit: String(pageSize),
+        q: usageSearch.trim(),
+      });
+      if (seq === usageSearchSeq) usageSearchResult = res;
+    } catch (e: any) {
+      if (seq === usageSearchSeq) error = e.message || "搜索失败";
+    }
+  }
+
+  function handleUsageSearch(q: string) {
+    usageSearch = q;
+    if (!q.trim()) {
+      // 清空搜索即回到未过滤的记录表，旧结果立即作废
+      usageSearchSeq++;
+      usageSearchResult = null;
+      return;
+    }
+    loadUsageSearch(1);
   }
 
   function handleSessionPageChange(page: number) {
@@ -192,6 +246,13 @@
 
   function handleSessionPageSizeChange(size: number) {
     sessionPageSize = size;
+    sessionPage = 1;
+    loadData();
+  }
+
+  function handleSessionSort(sort: SessionSort) {
+    if (sort === sessionSort) return;
+    sessionSort = sort;
     sessionPage = 1;
     loadData();
   }
@@ -217,6 +278,8 @@
     error = "";
     try {
       const params = buildParams(filter);
+      // 搜索生效时导出的也是搜索结果
+      if (usageSearching) params.q = usageSearch.trim();
       // /api/usage caps limit at 500 — page through the whole result set
       // instead of asking for limit=99999 (which 422s and exports nothing).
       const PAGE = 500;
@@ -261,6 +324,16 @@
     }
   }
 
+  async function loadCollectorHealth() {
+    const seq = ++healthSeq;
+    try {
+      const r = await fetchCollectorHealth();
+      if (seq === healthSeq) collectorHealth = r;
+    } catch {
+      // 保留上一次的结果；下一轮定时刷新再试
+    }
+  }
+
   async function loadConfig() {
     try {
       const config = await fetchConfig();
@@ -291,6 +364,8 @@
     loadConfig();
     fetchAgentStatus().then((r) => (agentStatuses = r.agents)).catch(() => {});
     fetchWidgetSettings().then((s) => (widgetSettings = s)).catch(() => {});
+    loadCollectorHealth();
+    const healthTick = setInterval(loadCollectorHealth, 60_000);
     // 启动即对齐后端主题：关闭「上次 PUT 静默失败后重启面板」的分歧窗口
     syncThemeFromBackend();
 
@@ -312,6 +387,8 @@
       (event: any) => {
         if (event?.type === "agent_status" && Array.isArray(event.agents)) {
           agentStatuses = event.agents;
+        } else if (event?.type === "collector_status") {
+          loadCollectorHealth();
         } else if (event?.type === "settings_changed" && event.keys?.includes("theme")) {
           syncThemeFromBackend();
         } else if (event?.type === "settings_changed" && event.keys?.includes("widget")) {
@@ -324,12 +401,15 @@
       },
     );
 
-    return () => es.close();
+    return () => {
+      es.close();
+      clearInterval(healthTick);
+    };
   });
 </script>
 
 <div class="shell" use:cursorGlow>
-  <Sidebar current={view} onNavigate={setView} sseConnected={sseConnected} />
+  <Sidebar current={view} onNavigate={setView} sseConnected={sseConnected} health={collectorHealth} />
 
   <div class="shell-main">
     <header class="topbar">
@@ -342,22 +422,26 @@
           <div class="sse-dot {sseConnected ? 'connected' : 'disconnected'}"></div>
           <span class="text-[11px] text-[var(--text-3)]">{sseConnected ? '实时连接' : '连接断开'}</span>
         </div>
-        <div class="flex items-center gap-1.5" title={rateSource === "live" ? "汇率来自实时行情" : "使用配置的静态汇率"}>
-          <span class="text-[11px] text-[var(--text-3)]">1 USD = ¥{usdToCnyRate.toFixed(2)}</span>
-          <span class="rate-tag {rateSource === 'live' ? 'live' : ''}">{rateSource === "live" ? "实时" : "静态"}</span>
-          <button class="rate-refresh" onclick={handleRateRefresh} disabled={rateRefreshing} title="刷新汇率">
-            {#if rateRefreshing}
-              <svg class="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--cyan)" stroke-width="2"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>
-            {:else}
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6"/></svg>
+        {#if RATE_VIEWS.has(view)}
+          <div class="flex items-center gap-1.5" title={rateSource === "live" ? "汇率来自实时行情" : "使用配置的静态汇率"}>
+            <span class="text-[11px] text-[var(--text-3)]">1 USD = ¥{usdToCnyRate.toFixed(2)}</span>
+            <span class="rate-tag {rateSource === 'live' ? 'live' : ''}">{rateSource === "live" ? "实时" : "静态"}</span>
+            <button class="rate-refresh" onclick={handleRateRefresh} disabled={rateRefreshing} title="刷新汇率">
+              {#if rateRefreshing}
+                <svg class="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--cyan)" stroke-width="2"><path d="M21 12a9 9 0 11-6.219-8.56"/></svg>
+              {:else}
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 11-2.64-6.36M21 3v6h-6"/></svg>
+              {/if}
+            </button>
+            {#if rateError}
+              <span class="text-[11px] text-[var(--red)]">{rateError}</span>
             {/if}
-          </button>
-          {#if rateError}
-            <span class="text-[11px] text-[var(--red)]">{rateError}</span>
-          {/if}
-        </div>
+          </div>
+        {/if}
         <ThemeSwitcher />
-        <TimeRangeTabs current={filter.range} onchange={handleRangeChange} />
+        {#if RANGE_VIEWS.has(view)}
+          <TimeRangeTabs current={filter.range} onchange={handleRangeChange} />
+        {/if}
         {#if loading && summary}
           <span class="text-xs text-[var(--text-3)] animate-pulse">刷新中...</span>
         {/if}
@@ -383,6 +467,7 @@
         <div class:hidden={!FILTER_VIEWS.has(view)}>
           <FilterBar
             {agents}
+            activeAgents={activeAgentIds}
             {models}
             {projects}
             selectedAgents={filter.agents}
@@ -422,6 +507,7 @@
               byModel={cacheByModel?.items ?? []}
               byAgentModel={cacheByAgentModel?.items ?? []}
             />
+            <UsageHeatmap />
           </section>
         <section class="view" class:hidden={view !== "sessions"}>
             {#if sessions}
@@ -432,6 +518,8 @@
                 pageSize={sessionPageSize}
                 {usdToCnyRate}
                 loadDetail={loadSessionDetail}
+                sort={sessionSort}
+                onSortChange={handleSessionSort}
                 onPageChange={handleSessionPageChange}
                 onPageSizeChange={handleSessionPageSizeChange}
                 filterKey={JSON.stringify(filter)}
@@ -441,12 +529,14 @@
         <section class="view" class:hidden={view !== "records"}>
             {#if usage}
               <UsageTable
-                items={usage.items}
-                total={usage.total}
-                page={usage.page}
+                items={usageSearching ? (usageSearchResult?.items ?? []) : usage.items}
+                total={usageSearching ? (usageSearchResult?.total ?? 0) : usage.total}
+                page={usageSearching ? (usageSearchResult?.page ?? 1) : usage.page}
                 {pageSize}
                 {usdToCnyRate}
-                onPageChange={handlePageChange}
+                sameDay={usageSameDay}
+                onSearch={handleUsageSearch}
+                onPageChange={(p) => (usageSearching ? loadUsageSearch(p) : handlePageChange(p))}
                 onPageSizeChange={handlePageSizeChange}
                 onExport={handleExport}
               />
@@ -467,6 +557,7 @@
             <ModelPricing {usdToCnyRate} />
           </section>
         <section class="view" class:hidden={view !== "data"}>
+          <CollectorHealthPanel health={collectorHealth} />
           <DataManagement />
         </section>
       </div>
@@ -516,8 +607,12 @@
     flex-wrap: wrap;
     padding: 12px 24px;
     border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--card) 88%, transparent);
-    backdrop-filter: blur(10px);
+    /* 不用 backdrop-filter：Chromium 会把毛玻璃所在的整块中间合成表面
+       （含侧栏、顶栏自身文字）按较低分辨率栅格化，滚动后文字发虚。
+       88% 卡片色混页面底色 = 静止时与原半透明+模糊完全相同的观感；
+       下缘补一层极淡投影，滚动内容从下方经过时保持层次 */
+    background: color-mix(in srgb, var(--card) 88%, var(--bg));
+    box-shadow: 0 10px 22px -16px rgba(var(--bg-rgb), .8);
   }
   .topbar-title h1 { font-size: 17px; font-weight: 700; }
   .topbar-sub { font-size: 10.5px; color: var(--text-3); }

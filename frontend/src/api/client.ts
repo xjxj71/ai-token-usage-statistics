@@ -333,6 +333,42 @@ export interface AgentStatusResponse {
   agents: AgentStatusItem[];
 }
 
+// ── Data-source (collector) health ─────────────────────────
+
+export type CollectorStatus = "ok" | "idle" | "error" | "pending";
+
+export interface CollectorHealthItem {
+  agent: string;
+  status: CollectorStatus;
+  /** 人类可读说明：错误信息 / 「N 天无新数据」；正常时为 null */
+  detail: string | null;
+  consecutive_failures: number;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  last_error_at: string | null;
+  records_last_cycle: number;
+  rows_changed_last_cycle: number;
+  total_records: number;
+  newest_record_at: string | null;
+}
+
+export interface CollectorHealthResponse {
+  generated_at: string;
+  polling_active: boolean;
+  poll_interval_seconds: number;
+  last_cycle_at: string | null;
+  cycle_stalled: boolean;
+  summary: Record<CollectorStatus, number>;
+  items: CollectorHealthItem[];
+}
+
+export async function fetchCollectorHealth(): Promise<CollectorHealthResponse> {
+  const res = await fetchWithTimeout(`${BASE}/collectors/health`);
+  if (!res.ok) throw new Error(`数据源状态请求失败: ${res.status}`);
+  return (await res.json()) as CollectorHealthResponse;
+}
+
 export interface WidgetBounds {
   x: number;
   y: number;

@@ -434,6 +434,11 @@ def main() -> int:
     base_url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
     write_instance_state(host if host != "0.0.0.0" else "127.0.0.1", port)
 
+    # 后端里的提醒（套餐额度预警等）经由这个托盘气泡发出
+    from backend import notify as _notify_bridge
+
+    _notify_bridge.set_notifier(_notify)
+
     _notify("AI 用量统计", "正在启动…")
     start_server_thread(host, port)
 

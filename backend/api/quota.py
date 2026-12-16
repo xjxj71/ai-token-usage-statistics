@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from backend import paths
 from backend.api.deps import require_local_or_key as _require_local_or_key
 from backend.quota.base import ModelMultiplier, QuotaSnapshot, QuotaWindow
+from backend.quota.forecast import forecast_window
 from backend.quota.registry import get_registry
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ def _window_to_dict(w: QuotaWindow | None) -> dict[str, Any] | None:
         "unit": w.unit,
         "reset_at": w.reset_at,
         "label": w.label,
+        # 按当前消耗速度推算到重置时的用量；窗口缺少周期长度时为 null
+        "forecast": forecast_window(w),
     }
 
 

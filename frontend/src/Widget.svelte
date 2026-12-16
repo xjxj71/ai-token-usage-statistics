@@ -351,8 +351,9 @@
     padding: 7px 10px;
   }
   .w-quota, .w-top { min-height: 0; overflow-y: auto; }
-  /* 高度自适应：agent 少时贴合内容；>280px 内滚；空间不足时 flex-shrink 压缩内滚 */
-  .w-status { flex: 0 1 auto; min-height: 0; max-height: 280px; overflow-y: auto; }
+  /* 高度自适应：agent 少时贴合内容；>440px 内滚（原 280px 会让十个 Agent 的列表被拦腰截断）；
+     空间不足时 flex-shrink 压缩内滚 */
+  .w-status { flex: 0 1 auto; min-height: 0; max-height: 440px; overflow-y: auto; scrollbar-width: thin; }
   .q-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
   .q-name { color: var(--text-2); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .q-bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(var(--border-rgb), 0.6); overflow: hidden; }

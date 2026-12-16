@@ -4,6 +4,8 @@
 
   interface Props {
     agents: string[];
+    /** 当前范围内有用量的 Agent：常驻为标签，其余收进「更多」 */
+    activeAgents?: string[];
     models: string[];
     projects: string[];
     selectedAgents: string[];
@@ -12,16 +14,25 @@
     onchange: (agents: string[], models: string[], projects: string[]) => void;
   }
 
-  let { agents, models, projects, selectedAgents, selectedModels, selectedProjects, onchange }: Props = $props();
+  let { agents, activeAgents = [], models, projects, selectedAgents, selectedModels, selectedProjects, onchange }: Props = $props();
 
   let showModels = $state(false);
   let showProjects = $state(false);
+  let showMore = $state(false);
   let containerEl: HTMLDivElement | undefined = $state();
+
+  // selectedAgents=[] 表示全部生效
+  const isOn = (agent: string) => selectedAgents.length === 0 || selectedAgents.includes(agent);
+  // 常驻标签 = 当前范围有数据 ∪ 已显式点选；避免十几个标签把「项目」挤到第二行
+  const visibleAgents = $derived(agents.filter((a) => activeAgents.includes(a) || selectedAgents.includes(a)));
+  const hiddenAgents = $derived(agents.filter((a) => !visibleAgents.includes(a)));
+  const hiddenOnCount = $derived(hiddenAgents.filter((a) => isOn(a)).length);
 
   function handleClickOutside(e: MouseEvent) {
     if (containerEl && !containerEl.contains(e.target as Node)) {
       showModels = false;
       showProjects = false;
+      showMore = false;
     }
   }
 
@@ -31,9 +42,19 @@
   });
 
   function toggleAgent(agent: string) {
-    const next = selectedAgents.includes(agent)
-      ? selectedAgents.filter((a) => a !== agent)
-      : [...selectedAgents, agent];
+    let next: string[];
+    if (selectedAgents.length === 0) {
+      // 全部生效时点某个标签 = 取消它（从全集中剔除），而不是「只剩它」
+      next = agents.filter((a) => a !== agent);
+    } else if (selectedAgents.includes(agent)) {
+      next = selectedAgents.filter((a) => a !== agent);
+    } else {
+      next = [...selectedAgents, agent];
+    }
+    // 至少保留一个生效的 Agent（空集在接口语义里等于全部，会把选择反转为全选）
+    if (next.length === 0) next = [agent];
+    // 显式全集等价于默认态，归一以免后续新增 Agent 被挡在外面
+    if (next.length === agents.length && agents.every((a) => next.includes(a))) next = [];
     onchange(next, selectedModels, selectedProjects);
   }
 
@@ -58,10 +79,10 @@
 </script>
 
 <div bind:this={containerEl} class="filter-bar">
-  <div class="flex items-center gap-3 flex-wrap">
+  <div class="flex items-center gap-3 flex-wrap filter-row">
     <span class="text-xs text-[var(--text-3)] uppercase tracking-wide shrink-0">Agent:</span>
-    {#each agents as agent}
-      {@const isActive = selectedAgents.length === 0 || selectedAgents.includes(agent)}
+    {#each visibleAgents as agent}
+      {@const isActive = isOn(agent)}
       {@const color = agentColor(agent)}
       <button
         class="agent-tag {isActive ? 'active' : ''}"
@@ -74,6 +95,38 @@
       </button>
     {/each}
 
+    {#if hiddenAgents.length > 0}
+      <div class="project-select">
+        <button
+          class="project-toggle"
+          class:picked={hiddenOnCount > 0 && selectedAgents.length > 0}
+          class:some-off={hiddenAgents.some((a) => !isOn(a))}
+          aria-expanded={showMore}
+          title="当前范围内暂无用量或未勾选的 Agent"
+          onclick={() => (showMore = !showMore)}
+        >
+          更多 · {hiddenAgents.length}{hiddenOnCount > 0 && selectedAgents.length > 0 ? ` · ${hiddenOnCount} 项` : ""}
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        {#if showMore}
+          <div class="project-dropdown">
+            {#each hiddenAgents as agent}
+              <label class="project-option">
+                <input
+                  type="checkbox"
+                  checked={isOn(agent)}
+                  onchange={() => toggleAgent(agent)}
+                />
+                <span class="tag-dot" style="background:{agentColor(agent)}"></span>
+                <span class="truncate" title={agent}>{agent}</span>
+              </label>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <div class="flex items-center gap-1 shrink-0 filter-group">
     {#if models.length > 0}
       <div class="project-select">
         <button
@@ -139,6 +192,7 @@
         {/if}
       </div>
     {/if}
+    </div>
 
     {#if selectedAgents.length > 0 || selectedModels.length > 0 || selectedProjects.length > 0}
       <button class="clear-btn" onclick={clearFilters}>
@@ -156,6 +210,12 @@
     align-items: center;
     justify-content: space-between;
   }
+  .filter-row { row-gap: 8px; }
+  /* 模型 / 项目两个下拉作为整体换行，避免「项目」单独掉到第二行 */
+  .filter-group { margin-left: 4px; }
+  .project-toggle.picked { border-color: var(--primary); color: var(--text); }
+  .project-toggle.some-off:not(.picked) { color: var(--text-3); }
+  .project-option .tag-dot { flex: none; }
   .agent-tag {
     display: inline-flex;
     align-items: center;

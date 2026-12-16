@@ -384,6 +384,16 @@ _task: asyncio.Task | None = None
 _last_states: dict[str, dict] = {}
 
 
+def latest_states() -> dict[str, dict]:
+    """Last status payload computed by the monitor loop (read-only copy).
+
+    Other endpoints that only need to *read* agent state should use this
+    instead of calling ``compute_status`` — that function scans processes and
+    advances transition bookkeeping, and must not run concurrently with the loop.
+    """
+    return {agent: dict(state) for agent, state in _last_states.items()}
+
+
 async def _status_loop() -> None:
     global _last_states
     while True:

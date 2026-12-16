@@ -8,15 +8,23 @@
     page: number;
     pageSize: number;
     usdToCnyRate?: number;
+    /** 当前范围是否为单日（今日 / 自定义同一天）：时间列只显示时分秒 */
+    sameDay?: boolean;
+    /** 服务端全范围搜索（由父组件持有并请求）；缺省时退回仅过滤当前页 */
+    onSearch?: (q: string) => void;
     onPageChange: (page: number) => void;
     onPageSizeChange?: (size: number) => void;
     onExport?: () => void;
   }
 
-  let { items, total, page, pageSize, usdToCnyRate = 7.25, onPageChange, onPageSizeChange, onExport }: Props = $props();
+  let {
+    items, total, page, pageSize, usdToCnyRate = 7.25, sameDay = false, onSearch,
+    onPageChange, onPageSizeChange, onExport,
+  }: Props = $props();
 
   const PAGE_SIZES = [10, 20, 50];
 
+  // keep-alive 下组件常驻，搜索词由本输入框独占持有，无需父组件回填
   let searchQuery = $state("");
 
   function fmt(n: number): string {
@@ -25,7 +33,22 @@
     return n.toLocaleString();
   }
 
+  const pad = (n: number) => String(n).padStart(2, "0");
+
   function fmtTime(ts: string): string {
+    try {
+      const t = new Date(ts);
+      if (Number.isNaN(t.getTime())) return ts;
+      const hms = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+      if (sameDay) return hms;
+      const md = `${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+      return t.getFullYear() === new Date().getFullYear() ? `${md} ${hms}` : `${t.getFullYear()}-${md} ${hms}`;
+    } catch {
+      return ts;
+    }
+  }
+
+  function fullTime(ts: string): string {
     try {
       return new Date(ts).toLocaleString();
     } catch {
@@ -33,8 +56,16 @@
     }
   }
 
+  // 搜索防抖后交给父组件做服务端查询（覆盖整个范围，而不只是当前页）
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  function handleSearchInput() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => onSearch?.(searchQuery), 300);
+  }
+
+  // 无服务端搜索时保留原有的当前页过滤
   let filteredItems = $derived(
-    searchQuery
+    !onSearch && searchQuery
       ? items.filter(
           (i) =>
             i.agent.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -43,6 +74,15 @@
         )
       : items
   );
+
+  // 数字列比例条：以本页同列最大值为满格
+  const maxOf = (pick: (i: TokenRecord) => number) =>
+    Math.max(1, ...items.map(pick));
+  const maxInput = $derived(maxOf((i) => i.input_tokens));
+  const maxOutput = $derived(maxOf((i) => i.output_tokens));
+  const maxReasoning = $derived(maxOf((i) => i.reasoning_tokens ?? 0));
+  const maxCache = $derived(maxOf((i) => i.cache_read_tokens + i.cache_write_tokens));
+  const pct = (v: number, max: number) => `${Math.max(v > 0 ? 2 : 0, (v / max) * 100)}%`;
 
   let totalPages = $derived(Math.max(1, Math.ceil(total / pageSize)));
   let jumpPage = $state("");
@@ -88,11 +128,15 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         <input
           type="text"
-          placeholder="搜索当前页 Agent / 模型 / 项目..."
-          aria-label="搜索当前页"
+          placeholder={onSearch ? "搜索整个范围：Agent / 模型 / 项目 / 会话…" : "搜索当前页 Agent / 模型 / 项目..."}
+          aria-label={onSearch ? "搜索整个范围" : "搜索当前页"}
           bind:value={searchQuery}
+          oninput={handleSearchInput}
           class="search-input"
         />
+        {#if searchQuery}
+          <button class="search-clear" title="清除搜索" onclick={() => { searchQuery = ""; onSearch?.(""); }}>✕</button>
+        {/if}
       </div>
       {#if onExport}
         <button class="export-btn" onclick={onExport}>
@@ -103,7 +147,7 @@
     </div>
   </div>
 
-  <div class="overflow-x-auto">
+  <div class="table-scroll">
     <table>
       <thead>
         <tr>
@@ -121,8 +165,9 @@
       <tbody>
         {#each filteredItems as item}
           {@const c = getAgentColor(item.agent)}
+          {@const cache = item.cache_read_tokens + item.cache_write_tokens}
           <tr>
-            <td class="text-[var(--text-2)]">{fmtTime(item.timestamp)}</td>
+            <td class="text-[var(--text-2)]" title={fullTime(item.timestamp)}>{fmtTime(item.timestamp)}</td>
             <td>
               <span class="agent-badge" style="background:{c.bg};color:{c.text}">
                 {item.agent}
@@ -130,11 +175,21 @@
             </td>
             <td class="text-[var(--text-2)]">{item.model}</td>
             <td class="text-[var(--text-2)]">{item.project || "—"}</td>
-            <td class="text-right text-[var(--text-2)]">{fmt(item.input_tokens)}</td>
-            <td class="text-right text-[var(--text-2)]">{fmt(item.output_tokens)}</td>
-            <td class="text-right text-[var(--text-2)]">{fmt(item.reasoning_tokens ?? 0)}</td>
-            <td class="text-right text-[var(--text-2)]">
-              {fmt(item.cache_read_tokens + item.cache_write_tokens)}
+            <td class="text-right text-[var(--text-2)] num-cell">
+              <span class="num-bar" style="width:{pct(item.input_tokens, maxInput)}"></span>
+              <span class="num-val">{fmt(item.input_tokens)}</span>
+            </td>
+            <td class="text-right text-[var(--text-2)] num-cell">
+              <span class="num-bar" style="width:{pct(item.output_tokens, maxOutput)}"></span>
+              <span class="num-val">{fmt(item.output_tokens)}</span>
+            </td>
+            <td class="text-right text-[var(--text-2)] num-cell">
+              <span class="num-bar" style="width:{pct(item.reasoning_tokens ?? 0, maxReasoning)}"></span>
+              <span class="num-val">{fmt(item.reasoning_tokens ?? 0)}</span>
+            </td>
+            <td class="text-right text-[var(--text-2)] num-cell">
+              <span class="num-bar cache" style="width:{pct(cache, maxCache)}"></span>
+              <span class="num-val">{fmt(cache)}</span>
             </td>
             <td class="text-right text-[var(--amber)]">¥{(item.cost_usd * usdToCnyRate).toFixed(2)}</td>
           </tr>
@@ -186,8 +241,50 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    overflow: hidden;
+    /* clip 而非 hidden：hidden 会让卡片成为滚动容器，表头就无法相对视口固定 */
+    overflow: clip;
   }
+  /* 宽屏下不做横向滚动容器，表头得以吸附在顶栏下方；窄屏恢复横向滚动 */
+  .table-scroll { overflow: visible; }
+  thead th {
+    position: sticky;
+    top: calc(var(--topbar-h, 75px) - 1px);
+    z-index: 2;
+    background: var(--card);
+  }
+  @media (max-width: 1100px) {
+    .table-scroll { overflow-x: auto; }
+    thead th { position: static; }
+  }
+  .search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--border);
+    color: var(--text-2);
+    font-size: 9px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .search-clear:hover { background: var(--text-3); color: var(--text); }
+  /* 数字列比例条：贴右缘、垫在数字下方 */
+  .num-cell { position: relative; }
+  .num-bar {
+    position: absolute;
+    right: 0;
+    top: 5px;
+    bottom: 5px;
+    border-radius: 3px 0 0 3px;
+    background: rgba(var(--primary-rgb), .13);
+    pointer-events: none;
+  }
+  .num-bar.cache { background: rgba(var(--cyan-rgb), .18); }
+  .num-val { position: relative; }
   .table-header {
     padding: 16px 20px;
     border-bottom: 1px solid var(--border);

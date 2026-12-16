@@ -33,6 +33,28 @@ def _isolated_pricing_overlay():
     model_pricing.clear_pricing_overlay()
 
 
+@pytest.fixture(autouse=True)
+def _isolated_runtime_state(tmp_path, monkeypatch):
+    """Collector health and quota-alert state must never be persisted into the
+    repo's data/ directory by a test — any test that runs a collection cycle
+    would otherwise write collector_health.json next to the dev database."""
+    from backend import config
+    from backend.collectors import health
+    from backend.quota import alerts
+
+    monkeypatch.setattr(
+        config.settings, "collector_health_path", tmp_path / "collector_health.json"
+    )
+    monkeypatch.setattr(
+        config.settings, "quota_alerts_path", tmp_path / "quota_alerts.json"
+    )
+    health.reset_for_tests()
+    alerts.reset_for_tests()
+    yield
+    health.reset_for_tests()
+    alerts.reset_for_tests()
+
+
 @pytest_asyncio.fixture
 async def client(tmp_path, monkeypatch):
     """Provide an HTTP client with a fresh temporary database."""

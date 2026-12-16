@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { SessionItem, TokenRecord } from "../types";
+  import type { SessionItem, SessionSort, TokenRecord } from "../types";
   import { agentBadge } from "../theme.svelte.ts";
 
   interface Props {
@@ -8,6 +8,9 @@
     page: number;
     pageSize: number;
     usdToCnyRate?: number;
+    /** 服务端排序键：点击列头切换，覆盖整个范围而不只是当前页 */
+    sort?: SessionSort;
+    onSortChange?: (sort: SessionSort) => void;
     loadDetail: (agent: string, sessionId: string) => Promise<TokenRecord[]>;
     onPageChange: (page: number) => void;
     onPageSizeChange?: (size: number) => void;
@@ -21,11 +24,18 @@
     page,
     pageSize,
     usdToCnyRate = 7.25,
+    sort = "last_activity",
+    onSortChange,
     loadDetail,
     onPageChange,
     onPageSizeChange,
     filterKey = "",
   }: Props = $props();
+
+  // 排序在服务端完成（覆盖整个范围）；列头点击即切换
+  function toggleSort(key: SessionSort) {
+    onSortChange?.(key);
+  }
 
   const PAGE_SIZES = [10, 20, 50];
   const DETAIL_LIMIT = 200;
@@ -68,8 +78,25 @@
   }
 
   function totalTokens(s: SessionItem): number {
-    return s.input_tokens + s.output_tokens + s.cache_read_tokens + s.cache_write_tokens;
+    return s.total_tokens ?? (s.input_tokens + s.output_tokens + s.cache_read_tokens + s.cache_write_tokens);
   }
+
+  /** 首末请求间隔：45 分钟 / 2 小时 13 分 / 3 天 4 小时 */
+  function fmtDuration(seconds: number | undefined): string {
+    const s = seconds ?? 0;
+    if (s < 60) return "<1 分钟";
+    const mins = Math.round(s / 60);
+    if (mins < 60) return `${mins} 分钟`;
+    const h = Math.floor(mins / 60);
+    if (h < 24) return mins % 60 ? `${h} 小时 ${mins % 60} 分` : `${h} 小时`;
+    return `${Math.floor(h / 24)} 天 ${h % 24} 小时`;
+  }
+
+  const ACTIVITY_META: Record<string, { label: string; cls: string }> = {
+    running: { label: "进行中", cls: "running" },
+    recent: { label: "刚活动", cls: "recent" },
+    ended: { label: "", cls: "" },
+  };
 
   async function toggleExpand(s: SessionItem) {
     const key = sessionKey(s);
@@ -127,20 +154,23 @@
       <thead>
         <tr>
           <th class="w-8"></th>
-          <th>最近活动</th>
+          <th><button class="th-sort" class:on={sort === "last_activity"} onclick={() => toggleSort("last_activity")}>最近活动<span class="sort-arrow">{sort === "last_activity" ? "↓" : ""}</span></button></th>
           <th>Agent</th>
           <th>项目</th>
           <th>模型</th>
-          <th class="text-right">请求数</th>
-          <th class="text-right">Token</th>
+          <th class="text-right"><button class="th-sort" class:on={sort === "requests"} onclick={() => toggleSort("requests")}>请求数<span class="sort-arrow">{sort === "requests" ? "↓" : ""}</span></button></th>
+          <th class="text-right"><button class="th-sort" class:on={sort === "tokens"} onclick={() => toggleSort("tokens")}>Token<span class="sort-arrow">{sort === "tokens" ? "↓" : ""}</span></button></th>
+          <th class="text-right">时长</th>
+          <th class="text-right">缓存命中</th>
           <th class="text-right">思考</th>
-          <th class="text-right">费用</th>
+          <th class="text-right"><button class="th-sort" class:on={sort === "cost"} onclick={() => toggleSort("cost")}>费用<span class="sort-arrow">{sort === "cost" ? "↓" : ""}</span></button></th>
         </tr>
       </thead>
       <tbody>
         {#each items as s (sessionKey(s))}
           {@const key = sessionKey(s)}
           {@const c = getAgentColor(s.agent)}
+          {@const act = ACTIVITY_META[s.activity ?? "ended"]}
           <tr
             class="session-row {expandedKey === key ? 'expanded' : ''}"
             role="button"
@@ -161,7 +191,11 @@
                 stroke="var(--text-3)" stroke-width="2"
               ><path d="M9 18l6-6-6-6"/></svg>
             </td>
-            <td class="text-[var(--text-2)] whitespace-nowrap">{fmtTime(s.last_ts)}</td>
+            <td class="text-[var(--text-2)] whitespace-nowrap">
+              <span class="act-dot {act.cls}" title={act.label}></span>
+              {fmtTime(s.last_ts)}
+              {#if act.label}<span class="act-label {act.cls}">{act.label}</span>{/if}
+            </td>
             <td>
               <span class="agent-badge" style="background:{c.bg};color:{c.text}">{s.agent}</span>
             </td>
@@ -171,13 +205,20 @@
             </td>
             <td class="text-right text-[var(--text-2)]">{s.call_count}</td>
             <td class="text-right text-[var(--text-2)]">{fmt(totalTokens(s))}</td>
+            <td class="text-right text-[var(--text-2)]" title="首末请求间隔">{fmtDuration(s.duration_seconds)}</td>
+            <td class="text-right">
+              <span class="cache-cell" title="缓存读取 / (输入 + 缓存)">
+                <span class="cache-mini"><i style="width:{Math.round((s.cache_ratio ?? 0) * 100)}%"></i></span>
+                <span class="text-[var(--text-2)]">{((s.cache_ratio ?? 0) * 100).toFixed(0)}%</span>
+              </span>
+            </td>
             <td class="text-right text-[var(--text-2)]">{fmt(s.reasoning_tokens)}</td>
             <td class="text-right text-[var(--amber)]">¥{(s.cost_usd * usdToCnyRate).toFixed(2)}</td>
           </tr>
           {#if expandedKey === key}
             <tr class="detail-row">
               <td></td>
-              <td colspan="8">
+              <td colspan="10">
                 {#if loadingKeys[key]}
                   <div class="detail-loading">加载请求明细...</div>
                 {:else if detailErrors[key]}
@@ -222,7 +263,7 @@
           {/if}
         {:else}
           <tr>
-            <td colspan="9" class="empty-row">
+            <td colspan="11" class="empty-row">
               <span>当前范围内没有会话记录</span>
             </td>
           </tr>
@@ -317,6 +358,50 @@
   th:not(.text-right) {
     text-align: left;
   }
+  /* 可排序的列头 */
+  .th-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    font: inherit;
+    color: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    transition: color .2s;
+  }
+  .th-sort:hover { color: var(--text); }
+  .th-sort.on { color: var(--primary); font-weight: 600; }
+  .sort-arrow { font-size: 10px; }
+  /* 会话状态：运行中的 Agent 的最新会话 / 刚有活动 */
+  .act-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 7px;
+    border-radius: 50%;
+    background: var(--border);
+    vertical-align: 1px;
+  }
+  .act-dot.running { background: var(--green); box-shadow: 0 0 0 3px rgba(var(--green-rgb), .18); animation: act-pulse 1.8s ease-in-out infinite; }
+  .act-dot.recent { background: var(--amber); }
+  @keyframes act-pulse { 50% { opacity: .45; } }
+  .act-label { margin-left: 6px; font-size: 10.5px; }
+  .act-label.running { color: var(--green); font-weight: 600; }
+  .act-label.recent { color: var(--amber); }
+  /* 缓存命中率：迷你条 + 百分比 */
+  .cache-cell { display: inline-flex; align-items: center; gap: 6px; }
+  .cache-mini {
+    width: 44px;
+    height: 5px;
+    border-radius: 3px;
+    background: rgba(var(--border-rgb), .6);
+    overflow: hidden;
+  }
+  .cache-mini i { display: block; height: 100%; border-radius: 3px; background: var(--green); }
   td {
     padding: 10px 16px;
     font-size: 13px;

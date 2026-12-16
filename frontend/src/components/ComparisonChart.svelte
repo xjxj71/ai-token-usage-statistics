@@ -104,6 +104,64 @@
     };
   }
 
+  /** 单个 Agent 时整宽卡片只立一根柱：改为横向 100% 堆叠条，展示 输入/输出/缓存 的构成 */
+  function buildSingleOption(d: BreakdownItem, P: ChartPalette) {
+    const parts = [
+      { name: "输入 Token", value: d.input_tokens, color: P.stackInput },
+      { name: "输出 Token", value: d.output_tokens, color: P.stackOutput },
+      { name: "缓存 Token", value: d.cache_read_tokens + d.cache_write_tokens, color: P.stackCache },
+    ];
+    const total = parts.reduce((s, p) => s + p.value, 0) || 1;
+    return {
+      backgroundColor: "transparent",
+      animationDuration: 900,
+      animationEasing: "cubicOut",
+      animationDurationUpdate: 700,
+      animationEasingUpdate: "cubicInOut",
+      tooltip: {
+        trigger: "item",
+        backgroundColor: P.tooltipBg,
+        borderColor: P.tooltipBorder,
+        textStyle: { color: P.tooltipText, fontSize: 12 },
+        formatter: (p: any) => `${p.marker} <b>${escapeHtml(p.seriesName)}</b><br/>${fmt(p.value)} · ${p.percent}%`,
+      },
+      legend: {
+        data: parts.map((p) => p.name),
+        textStyle: { color: P.text2, fontSize: 11 },
+        top: 0,
+        right: 0,
+      },
+      grid: { left: 0, right: 0, top: 34, bottom: 0 },
+      xAxis: { type: "value", max: total, show: false },
+      yAxis: { type: "category", data: [d.agent], show: false },
+      series: parts.map((p, i) => ({
+        name: p.name,
+        type: "bar",
+        stack: "tokens",
+        data: [p.value],
+        barWidth: 38,
+        itemStyle: {
+          color: p.color,
+          borderRadius: i === 0 ? [8, 0, 0, 8] : i === parts.length - 1 ? [0, 8, 8, 0] : [0, 0, 0, 0],
+        },
+        label: {
+          show: true,
+          position: "inside",
+          color: "#F8FAFC",
+          fontSize: 11,
+          formatter: () => (p.value / total >= 0.08 ? `${Math.round((p.value / total) * 100)}%` : ""),
+        },
+      })),
+    };
+  }
+
+  /** 图高随类目数收缩：1–2 个 Agent 时不再用 320px 撑出一根孤零零的柱子 */
+  function getChartHeight(): string {
+    const n = breakdown?.length ?? 0;
+    if (n <= 1) return "124px";
+    return `${Math.max(220, n * 52 + 76)}px`;
+  }
+
   let lastDataKey = "";
   let lastTheme = "";
   $effect(() => {
@@ -122,7 +180,8 @@
     // 内容相同的 SSE 刷新跳过重建（避免 notMerge 全量重绘 + 动画重放）
     const dataKey = JSON.stringify(breakdown);
     if (dataKey !== lastDataKey || lastTheme !== themeState.current) {
-      chart.setOption(buildOption(breakdown, chartPalette()), true);
+      const P = chartPalette();
+      chart.setOption(breakdown.length === 1 ? buildSingleOption(breakdown[0], P) : buildOption(breakdown, P), true);
       lastDataKey = dataKey;
       lastTheme = themeState.current;
     } else {
@@ -145,8 +204,8 @@
 </script>
 
 <div class="chart-card" use:tilt={{ max: 1.5 }}>
-  <h3 class="chart-title">Agent Token 对比（堆叠柱状图）</h3>
-  <div bind:this={chartEl} class="chart-body" style="height:320px;"></div>
+  <h3 class="chart-title">{(breakdown?.length ?? 0) === 1 ? "Agent Token 构成" : "Agent Token 对比（堆叠柱状图）"}</h3>
+  <div bind:this={chartEl} class="chart-body" style="height:{getChartHeight()}"></div>
 </div>
 
 <style>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { QuotaSnapshot, ProviderInfo, QuotaWindow } from "../types";
+  import type { QuotaForecast, QuotaSnapshot, ProviderInfo, QuotaWindow } from "../types";
   import { fetchQuota, refreshQuota, fetchProviders, updateProviderConfig } from "../api/client";
 
   let snapshots: QuotaSnapshot[] = $state([]);
@@ -92,6 +92,28 @@
     if (end === 24 && start > 0) return `${pad2(0)}-${pad2(start)}`;
     if (start === 0 && end < 24) return `${pad2(end)}-${pad2(24)}`;
     return null;
+  }
+
+  /** 预测文案：把「已用 X%」补成「按这个速度够不够用到重置」 */
+  function forecastText(f: QuotaForecast): string {
+    if (f.verdict === "exhausted") return "本周期额度已用完，等待重置";
+    if (f.verdict === "over") {
+      const hours = (f.seconds_to_empty ?? 0) / 3600;
+      const lead = hours < 24 ? `约 ${Math.max(1, Math.round(hours))} 小时后` : ` ${formatMonthDay(f.exhaust_at)}`;
+      return `按当前速度${lead}用完，早于重置时间`;
+    }
+    if (f.verdict === "tight") return `按当前速度，重置前预计用到 ${Math.round((f.projected_ratio ?? 1) * 100)}% · 偏紧`;
+    return `按当前速度，重置前预计用到 ${Math.round((f.projected_ratio ?? 0) * 100)}% · 进度正常`;
+  }
+
+  function formatMonthDay(iso: string | null): string {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+    } catch {
+      return "";
+    }
   }
 
   async function loadData() {
@@ -321,6 +343,12 @@
                     <span class="text-[10px] text-[var(--text-3)]">重置: {formatResetTime(win.reset_at)}</span>
                   {/if}
                 </div>
+                {#if win.forecast && win.forecast.verdict !== "unknown"}
+                  <div class="forecast fc-{win.forecast.verdict}">
+                    <span class="fc-dot"></span>
+                    {forecastText(win.forecast)}
+                  </div>
+                {/if}
               </div>
             {/each}
           </div>
@@ -639,4 +667,21 @@
     opacity: 0.5;
     cursor: not-allowed;
   }
+  /* 用量预测行：按当前速度够不够用到重置 */
+  .forecast {
+    margin-top: 7px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-2);
+    animation: forecast-in .4s cubic-bezier(.2, .7, .3, 1) backwards;
+  }
+  @keyframes forecast-in { from { opacity: 0; transform: translateY(3px); } }
+  .fc-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+  .fc-tight { color: var(--amber); }
+  .fc-tight .fc-dot { background: var(--amber); }
+  .fc-over, .fc-exhausted { color: var(--red); font-weight: 600; }
+  .fc-over .fc-dot, .fc-exhausted .fc-dot { background: var(--red); animation: fc-pulse 1.6s ease-in-out infinite; }
+  @keyframes fc-pulse { 50% { opacity: .4; } }
 </style>

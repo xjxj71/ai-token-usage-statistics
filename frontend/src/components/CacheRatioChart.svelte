@@ -276,17 +276,17 @@
     }
   }
 
-  /** Dynamic chart height: more items → taller chart */
+  /** Dynamic chart height: more items → taller chart（条目少时收紧，不再用 320px 放一根条） */
   function getChartHeight(): string {
     const data = getCurrentData();
-    if (!data?.length) return "320px";
+    if (!data?.length) return "200px";
     if (activeTab === "agent_model") {
       // Agent×model: need room for legend + grouped rows
       const agents = new Set(data.map(d => d.agent || "未知")).size;
-      return `${Math.max(320, agents * 60 + 80)}px`;
+      return `${Math.max(220, agents * 60 + 80)}px`;
     }
-    // One row per item, min 320px
-    return `${Math.max(320, data.length * 44 + 60)}px`;
+    // One row per item
+    return `${Math.max(124, data.length * 44 + 58)}px`;
   }
 
   let lastDataKey = "";

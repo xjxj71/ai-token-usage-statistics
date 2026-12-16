@@ -31,6 +31,8 @@
       value: d.input_tokens + d.output_tokens + d.cache_read_tokens + d.cache_write_tokens,
       itemStyle: { color: agentColor(d.agent || "") || P.series[i % P.series.length] },
     }));
+    // 只有一个数据源时：整环 100%，外置标签与图例重复同一名字——改为环心信息块
+    const single = data.length === 1;
 
     return {
       backgroundColor: "transparent",
@@ -51,6 +53,7 @@
         },
       },
       legend: {
+        show: !single,
         orient: "horizontal",
         bottom: 0,
         textStyle: { color: P.text2, fontSize: 11 },
@@ -60,7 +63,7 @@
           name: "Agent Token 总消耗",
           type: "pie",
           radius: ["45%", "72%"],
-          center: ["50%", "45%"],
+          center: single ? ["50%", "50%"] : ["50%", "45%"],
           avoidLabelOverlap: true,
           itemStyle: {
             borderRadius: 6,
@@ -68,7 +71,7 @@
             borderWidth: 2,
           },
           label: {
-            show: !compact,
+            show: !compact && !single,
             color: P.text2,
             fontSize: 11,
             formatter: (params: any) => {
@@ -127,7 +130,18 @@
 
 <div class="chart-card" use:tilt={{ max: 1.5 }}>
   <h3 class="chart-title">Agent 占比（环形图）</h3>
-  <div bind:this={chartEl} class="chart-body" style="height:320px;"></div>
+  <div class="pie-wrap">
+    <div bind:this={chartEl} class="chart-body" style="height:320px;"></div>
+    {#if breakdown.length === 1}
+      {@const only = breakdown[0]}
+      {@const total = only.input_tokens + only.output_tokens + only.cache_read_tokens + only.cache_write_tokens}
+      <div class="pie-center">
+        <span class="pc-name" style="color:{agentColor(only.agent)}">{only.agent}</span>
+        <span class="pc-val">{fmt(total)}</span>
+        <span class="pc-sub">唯一数据源 · 100%</span>
+      </div>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -145,4 +159,29 @@
   .chart-body {
     width: 100%;
   }
+  /* 环心信息块的定位参照：始终等于图表区域（不含标题） */
+  .pie-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pie-center {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    pointer-events: none;
+    white-space: nowrap;
+    animation: pie-center-in .7s .45s cubic-bezier(.2, .7, .3, 1) backwards;
+  }
+  @keyframes pie-center-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 6px)); } }
+  .pc-name { font-size: 12px; font-weight: 600; }
+  .pc-val { font-size: 20px; font-weight: 700; letter-spacing: -.3px; color: var(--text); }
+  .pc-sub { font-size: 10px; color: var(--text-3); }
 </style>

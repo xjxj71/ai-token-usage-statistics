@@ -79,10 +79,11 @@
     if (v.length < 2) return { line: "", area: "" };
     const max = Math.max(...v), min = Math.min(...v);
     const X = (i: number) => 2 + (i / (v.length - 1)) * 296;
-    const Y = (x: number) => 50 - ((x - min) / (max - min || 1)) * 44;
+    // 上下各留 8 个单位：面积图不再贴着卡片底边被圆角裁切
+    const Y = (x: number) => 44 - ((x - min) / (max - min || 1)) * 38;
     let line = "";
     v.forEach((x, i) => (line += (i ? " L" : "M") + X(i).toFixed(1) + "," + Y(x).toFixed(1)));
-    return { line, area: line + ` L298,54 L2,54 Z` };
+    return { line, area: line + ` L298,48 L2,48 Z` };
   });
 
   // 实时动态 tile：新记录高亮
@@ -137,9 +138,10 @@
       <div class="delta" class:good={up} class:bad={!up}>{up ? "↑" : "↓"} {Math.abs(d("total_tokens") ?? 0).toFixed(1)}% <span>较上期</span></div>
     {/if}
     {#if sparkPath.line}
-      <svg class="hero-spark" viewBox="0 0 300 56" preserveAspectRatio="none">
+      <!-- non-scaling-stroke：viewBox 非等比拉伸到卡宽时线宽保持 1.8px，不随卡片宽度变形 -->
+      <svg class="hero-spark" viewBox="0 0 300 56" preserveAspectRatio="none" aria-hidden="true">
         <path d={sparkPath.area} fill="var(--primary)" opacity=".12"/>
-        <path d={sparkPath.line} fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round"/>
+        <path d={sparkPath.line} fill="none" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
       </svg>
     {/if}
     <!-- 旋转光束边框：静态遮罩 + transform 旋转（compositor-only，v0.2.1 ④） -->
@@ -438,7 +440,7 @@
   .delta.good { color: var(--green); background: rgba(var(--green-rgb, 16, 185, 129), .1); }
   .delta.bad { color: var(--red); background: rgba(var(--red-rgb), .1); }
   .delta span { color: var(--text-3); }
-  .hero-spark { margin-top: auto; width: 100%; height: 56px; }
+  .hero-spark { margin-top: auto; width: 100%; height: 56px; flex-shrink: 0; }
 
   .cache-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
   .cache-ring circle { transition: stroke-dashoffset 1.1s cubic-bezier(.4, 0, .2, 1); }

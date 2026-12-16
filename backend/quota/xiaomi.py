@@ -33,6 +33,7 @@ from backend.quota.base import (
     QuotaProvider,
     QuotaSnapshot,
     QuotaWindow,
+    month_length_seconds,
 )
 
 logger = logging.getLogger(__name__)
@@ -218,11 +219,20 @@ class XiaomiQuotaProvider(QuotaProvider):
                 if limit and limit > 0:
                     total_credits = float(limit)
 
+        # currentPeriodEnd 是本地时间的_naive 字符串（"2026-07-27 23:59:59"）
+        period: float | None = None
+        if expires_at:
+            try:
+                period = month_length_seconds(datetime.fromisoformat(expires_at))
+            except ValueError:
+                period = None
+
         main_window = QuotaWindow(
             used=used_credits,
             total=total_credits,
             unit="credits",
             reset_at=expires_at,
+            period_seconds=period,
         )
 
         return QuotaSnapshot(

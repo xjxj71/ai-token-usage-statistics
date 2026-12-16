@@ -578,3 +578,197 @@ async def test_quota_config_remote_requires_key(tmp_path, monkeypatch):
             headers={"X-API-Key": "test-secret-key"},
         )
         assert res.status_code == 200
+
+
+# ── Usage records: model filter + whole-range search ───────────
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_usage_model_filter_survives_pricing_join(client):
+    """Regression: ``fetch_usage_page`` LEFT JOINs ``model_pricing``, which has
+    its own ``model`` column — an unqualified ``model IN (...)`` filter raised
+    "ambiguous column name" and the endpoint answered 500 (records view went
+    blank whenever a model filter was active)."""
+    db = await db_module.get_db()
+    await insert_records(
+        db,
+        [
+            TokenRecord(timestamp="2026-05-02T10:00:00Z", agent="zcode", model="glm-5.4"),
+            TokenRecord(timestamp="2026-05-02T11:00:00Z", agent="codex", model="gpt-5.1"),
+        ],
+    )
+
+    res = await client.get("/api/usage?from=2026-01-01&to=2027-01-01&model=glm-5.4")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total"] == 1
+    assert data["items"][0]["model"] == "glm-5.4"
+
+    # agent + model together must combine with AND as before
+    res = await client.get(
+        "/api/usage?from=2026-01-01&to=2027-01-01&agent=codex&model=glm-5.4"
+    )
+    assert res.status_code == 200
+    assert res.json()["total"] == 0
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_usage_search_spans_whole_range(client):
+    """``q`` matches agent / model / project / session across every page of the
+    selected range, and LIKE wildcards typed by the user are matched literally."""
+    db = await db_module.get_db()
+    await insert_records(
+        db,
+        [
+            TokenRecord(
+                timestamp="2026-05-02T10:00:00Z", agent="zcode", model="glm-5.4",
+                session_id="sess-alpha", project="ai-token-usage-statistics",
+            ),
+            TokenRecord(
+                timestamp="2026-05-02T11:00:00Z", agent="codex", model="gpt-5.1",
+                session_id="sess-beta", project="repo-b",
+            ),
+            TokenRecord(
+                timestamp="2026-05-02T12:00:00Z", agent="qoder", model="mimo_100",
+                session_id="sess-gamma", project="repo-c",
+            ),
+        ],
+    )
+
+    base = "/api/usage?from=2026-01-01&to=2027-01-01"
+
+    res = await client.get(base + "&q=GLM")
+    assert res.status_code == 200
+    assert [r["model"] for r in res.json()["items"]] == ["glm-5.4"]
+
+    res = await client.get(base + "&q=repo")
+    assert res.json()["total"] == 2
+
+    res = await client.get(base + "&q=sess-beta")
+    assert res.json()["total"] == 1
+
+    # "_" / "%" are LIKE wildcards: they must not widen the match
+    res = await client.get(base + "&q=mimo_100")
+    assert res.json()["total"] == 1
+    res = await client.get(base + "&q=%")
+    assert res.json()["total"] == 0
+
+    # blank search = no search filter
+    res = await client.get(base + "&q=%20%20")
+    assert res.json()["total"] == 3
+
+
+# ── Pricing page: per-model usage ──────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_pricing_usage_counts_records_per_model(client):
+    """The pricing page defaults to "used models only" and sorts by spend, so
+    it needs record counts per model — archived rows included."""
+    from backend.db.models import fetch_model_usage_stats
+
+    db = await db_module.get_db()
+    await insert_records(
+        db,
+        [
+            TokenRecord(timestamp="2026-05-02T10:00:00Z", agent="zcode", model="glm-5.4", input_tokens=10),
+            TokenRecord(timestamp="2026-05-02T11:00:00Z", agent="zcode", model="glm-5.4", input_tokens=10),
+            TokenRecord(timestamp="2026-05-02T12:00:00Z", agent="codex", model="gpt-5.1", input_tokens=10),
+        ],
+    )
+
+    stats = await fetch_model_usage_stats(db)
+    assert stats["glm-5.4"]["records"] == 2
+    assert stats["glm-5.4"]["last_used"] == "2026-05-02T11:00:00Z"
+    assert "cost_usd" in stats["gpt-5.1"]
+
+    res = await client.get("/api/pricing/usage")
+    assert res.status_code == 200
+    assert res.json()["gpt-5.1"]["records"] == 1
+
+
+# ── Sessions: duration / cache ratio / activity / sorting ─────
+
+
+@pytest.mark.asyncio
+async def test_sessions_report_duration_cache_ratio_and_sort(client):
+    db = await db_module.get_db()
+    await insert_records(
+        db,
+        [
+            TokenRecord(timestamp="2026-05-02T10:00:00Z", agent="zcode", model="m1", session_id="long",
+                        input_tokens=100, cache_read_tokens=900),
+            TokenRecord(timestamp="2026-05-02T11:30:00Z", agent="zcode", model="m1", session_id="long",
+                        input_tokens=100, cache_read_tokens=100),
+            TokenRecord(timestamp="2026-05-02T12:00:00Z", agent="codex", model="m1", session_id="short",
+                        input_tokens=50),
+        ],
+    )
+    base = "/api/sessions?from=2026-01-01&to=2027-01-01"
+
+    # default order: most recent activity first
+    res = await client.get(base)
+    assert [i["session_id"] for i in res.json()["items"]] == ["short", "long"]
+
+    res = await client.get(base + "&sort=tokens")
+    items = res.json()["items"]
+    assert [i["session_id"] for i in items] == ["long", "short"]
+
+    long = items[0]
+    assert long["total_tokens"] == 1200
+    assert long["duration_seconds"] == pytest.approx(5400)
+    # same definition as the cache-ratio charts: cache_read / (input + cache_read + cache_write)
+    assert long["cache_ratio"] == pytest.approx(1000 / 1200, abs=1e-3)
+    assert long["activity"] == "ended"  # last activity is months ago
+
+    # an unknown sort key falls back to the default instead of reaching SQL
+    res = await client.get(base + "&sort=last_ts;DROP%20TABLE%20token_usage")
+    assert res.status_code == 200
+    assert [i["session_id"] for i in res.json()["items"]] == ["short", "long"]
+
+
+# ── Heatmap: daily totals + weekday×hour matrix ───────────────
+
+
+@pytest.mark.asyncio
+async def test_heatmap_buckets_by_shanghai_day_and_hour(client):
+    from backend.db import database as db_mod
+
+    db = await db_mod.get_db()
+    # 2026-12-15 22:30Z = 12-16 06:30 in Shanghai (a Wednesday); 01:00Z = 09:00
+    await insert_records(
+        db,
+        [
+            TokenRecord(timestamp="2026-12-15T22:30:00Z", agent="zcode", model="m", input_tokens=100),
+            TokenRecord(timestamp="2026-12-16T01:00:00Z", agent="zcode", model="m", input_tokens=300),
+            TokenRecord(timestamp="2026-12-16T01:10:00Z", agent="codex", model="m", input_tokens=50),
+        ],
+    )
+
+    res = await client.get("/api/heatmap?from=2026-12-15&to=2026-12-17")
+    assert res.status_code == 200
+    data = res.json()
+
+    # one entry per calendar day, zero-filled
+    assert [d["date"] for d in data["days"]] == ["2026-12-15", "2026-12-16", "2026-12-17"]
+    assert [d["tokens"] for d in data["days"]] == [0, 450, 0]
+
+    # weekday index 0 = Monday … 6 = Sunday → Wednesday = 2
+    assert data["hours"][2][6] == 100
+    assert data["hours"][2][9] == 350
+    assert sum(sum(row) for row in data["hours"]) == 450
+
+    summary = data["summary"]
+    assert summary["peak_date"] == "2026-12-16"
+    assert summary["peak_weekday"] == 2
+    assert summary["peak_hour"] == 9
+    assert summary["active_days"] == 1
+    assert summary["avg_per_active_day"] == pytest.approx(450)
+
+
+@pytest.mark.asyncio
+async def test_heatmap_rejects_out_of_range_window(client):
+    res = await client.get("/api/heatmap?days=5000")
+    assert res.status_code == 422

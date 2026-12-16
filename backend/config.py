@@ -53,6 +53,8 @@ class Settings(BaseSettings):
 
     db_path: Path = Field(default_factory=paths.db_path)
     collector_state_path: Path = Field(default_factory=paths.collector_state_path)
+    collector_health_path: Path = Field(default_factory=paths.collector_health_path)
+    quota_alerts_path: Path = Field(default_factory=paths.quota_alerts_path)
 
     poll_interval_seconds: int = 5
 

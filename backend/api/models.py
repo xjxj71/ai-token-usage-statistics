@@ -13,6 +13,7 @@ from backend.db.models import (
     fetch_distinct_agents,
     fetch_distinct_models,
     fetch_distinct_projects,
+    fetch_model_usage_stats,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,13 @@ async def get_pricing():
         }
         for r in rows
     ]
+
+
+@router.get("/pricing/usage")
+async def get_pricing_usage():
+    """每个模型的历史用量（记录数 / 累计费用 / 最近使用），供定价页「只看已使用」与按花费排序。"""
+    db = await db_module.get_db()
+    return await fetch_model_usage_stats(db)
 
 
 @router.get("/agents")

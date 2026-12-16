@@ -42,6 +42,8 @@ from backend.db import database as db_module
 from backend.db.models import window_usage_rows
 from backend.quota import multipliers as mult_module
 from backend.quota.base import (
+    FIVE_HOURS,
+    SEVEN_DAYS,
     ModelMultiplier,
     QuotaProvider,
     QuotaSnapshot,
@@ -254,7 +256,7 @@ class ZhipuQuotaProvider(QuotaProvider):
             elif weekly is None:
                 weekly = entry
 
-        def _window(entry: tuple[int | None, float], total: float) -> QuotaWindow:
+        def _window(entry: tuple[int | None, float], total: float, period: float) -> QuotaWindow:
             reset_ms, pct = entry
             reset_iso = None
             if reset_ms is not None:
@@ -267,10 +269,11 @@ class ZhipuQuotaProvider(QuotaProvider):
                 total=total,
                 unit=unit,
                 reset_at=reset_iso,
+                period_seconds=period,
             )
 
-        main = _window(five_hour, float(limits.get("window_5h", 0.0))) if five_hour else None
-        extra = [_window(weekly, float(limits.get("weekly", 0.0)))] if weekly else []
+        main = _window(five_hour, float(limits.get("window_5h", 0.0)), FIVE_HOURS) if five_hour else None
+        extra = [_window(weekly, float(limits.get("weekly", 0.0)), SEVEN_DAYS)] if weekly else []
 
         return QuotaSnapshot(
             provider=self.provider_id,
@@ -348,6 +351,7 @@ class ZhipuQuotaProvider(QuotaProvider):
                 total=float(w5h_total),
                 unit=unit,
                 reset_at=w5h_reset,
+                period_seconds=FIVE_HOURS,
             ))
 
         wk_used = u_data.get("weeklyUsed") or u_data.get("weekly_used")
@@ -359,6 +363,7 @@ class ZhipuQuotaProvider(QuotaProvider):
                 total=float(wk_total),
                 unit=unit,
                 reset_at=wk_reset,
+                period_seconds=SEVEN_DAYS,
             ))
 
         # --- Balance ---

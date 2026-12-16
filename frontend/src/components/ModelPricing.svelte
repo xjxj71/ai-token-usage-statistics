@@ -68,11 +68,57 @@
   let currentPage = $state(1);
   let searchQuery = $state("");
 
-  let filteredData = $derived(
-    searchQuery
-      ? pricingData.filter((p) => p.model.toLowerCase().includes(searchQuery.toLowerCase()))
-      : pricingData
-  );
+  // 每个模型的历史用量：定价表有 400 多项，默认只看用过的那几个并按花费排序
+  type ModelUsage = { records: number; cost_usd: number; last_used: string | null };
+  let usageStats = $state<Record<string, ModelUsage>>({});
+  const USED_ONLY_KEY = "token-stat-pricing-used-only";
+  function loadUsedOnly(): boolean {
+    try {
+      return localStorage.getItem(USED_ONLY_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  }
+  let usedOnly = $state(loadUsedOnly());
+  $effect(() => {
+    try {
+      localStorage.setItem(USED_ONLY_KEY, usedOnly ? "1" : "0");
+    } catch {
+      // localStorage 不可用时忽略
+    }
+  });
+
+  const recordsOf = (model: string) => usageStats[model]?.records ?? 0;
+  const usedCount = $derived(pricingData.filter((p) => recordsOf(p.model) > 0).length);
+  function usageText(model: string): string {
+    const u = usageStats[model];
+    if (!u || u.records <= 0) return "";
+    return `${u.records.toLocaleString()} 次 · ¥${(u.cost_usd * usdToCnyRate).toFixed(2)}`;
+  }
+  // 有用量但四项价格全为 0：这些记录的费用算不出来，需要最先被看到
+  const isUnpriced = (p: PricingItem) =>
+    p.input_price === 0 && p.output_price === 0 && p.cache_read_price === 0 && p.cache_write_price === 0;
+
+  async function loadUsage() {
+    try {
+      const res = await fetchWithTimeout(`${BASE}/pricing/usage`);
+      if (res.ok) usageStats = await res.json();
+    } catch {
+      // 用量是辅助信息，加载失败时表格照常可用
+    }
+  }
+
+  let filteredData = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = pricingData.filter((p) => !q || p.model.toLowerCase().includes(q));
+    if (usedOnly) {
+      list = list.filter((p) => recordsOf(p.model) > 0);
+      list = [...list].sort(
+        (a, b) => (usageStats[b.model]?.cost_usd ?? 0) - (usageStats[a.model]?.cost_usd ?? 0),
+      );
+    }
+    return list;
+  });
   let totalPages = $derived(Math.max(1, Math.ceil(filteredData.length / pageSize)));
   let pagedData = $derived(filteredData.slice((currentPage - 1) * pageSize, currentPage * pageSize));
   // 刷新/搜索后模型数可能变少，页码越界时钳回末页
@@ -189,6 +235,7 @@
       };
       await loadPricing();
       await loadStatus();
+      await loadUsage();
     } catch (e: any) {
       refreshMsg = { ok: false, text: e.message || "更新失败" };
     } finally {
@@ -207,6 +254,7 @@
   onMount(() => {
     loadPricing();
     loadStatus();
+    loadUsage();
   });
 </script>
 
@@ -214,7 +262,7 @@
   <button class="pricing-header" onclick={toggleExpand}>
     <h3 class="chart-title">模型定价管理</h3>
     <div class="flex items-center gap-2">
-      <span class="text-xs text-[var(--text-3)]">共 {pricingData.length} 个模型</span>
+      <span class="text-xs text-[var(--text-3)]">共 {pricingData.length} 个模型{usedCount ? ` · 已使用 ${usedCount} 个` : ""}</span>
       <svg class="chevron {expanded ? 'open' : ''}" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
     </div>
   </button>
@@ -240,6 +288,14 @@
             <span class="text-xs text-[var(--text-3)]">{statusText}</span>
           {/if}
           <div class="toolbar-right">
+            <button
+              class="used-toggle {usedOnly ? 'on' : ''}"
+              aria-pressed={usedOnly}
+              title="只显示有过用量记录的模型，并按累计费用排序"
+              onclick={() => { usedOnly = !usedOnly; currentPage = 1; }}
+            >
+              只看已使用 · {usedCount}
+            </button>
             <div class="search-box">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
               <input type="text" placeholder="搜索模型..." bind:value={searchQuery} class="search-input" oninput={() => { currentPage = 1; }} />
@@ -261,18 +317,26 @@
                 <th class="text-right">输出 (¥/M)</th>
                 <th class="text-right">缓存读取 (¥/M)</th>
                 <th class="text-right">缓存写入 (¥/M)</th>
+                <th class="text-right">用量</th>
                 <th class="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
               {#each pagedData as item (item.model)}
-                <tr>
-                  <td class="font-semibold">{item.model}</td>
+                {@const used = recordsOf(item.model) > 0}
+                <tr class:unpriced={used && isUnpriced(item)}>
+                  <td class="font-semibold">
+                    {item.model}
+                    {#if used && isUnpriced(item)}<span class="badge-unpriced" title="这些记录的费用按 0 计算，请补上价格">未定价</span>{/if}
+                  </td>
                   {#if editingModel === item.model}
                     <td class="text-right"><input class="price-input" type="number" step="0.01" bind:value={editForm.input_price} placeholder="¥" /></td>
                     <td class="text-right"><input class="price-input" type="number" step="0.01" bind:value={editForm.output_price} placeholder="¥" /></td>
                     <td class="text-right"><input class="price-input" type="number" step="0.01" bind:value={editForm.cache_read_price} placeholder="¥" /></td>
                     <td class="text-right"><input class="price-input" type="number" step="0.01" bind:value={editForm.cache_write_price} placeholder="¥" /></td>
+                    <td class="text-right usage-cell">
+                      {#if used}{usageText(item.model)}{:else}<span class="text-[var(--text-3)]">—</span>{/if}
+                    </td>
                     <td class="text-right">
                       <div class="flex items-center justify-end gap-2">
                         <button class="save-btn" disabled={saving === item.model} onclick={() => saveEdit(item.model)}>
@@ -286,6 +350,9 @@
                     <td class="text-right text-[var(--text-2)]">¥{toCNY(item.output_price)}</td>
                     <td class="text-right text-[var(--text-2)]">¥{toCNY(item.cache_read_price)}</td>
                     <td class="text-right text-[var(--text-2)]">¥{toCNY(item.cache_write_price)}</td>
+                    <td class="text-right usage-cell">
+                      {#if used}{usageText(item.model)}{:else}<span class="text-[var(--text-3)]">—</span>{/if}
+                    </td>
                     <td class="text-right">
                       <button class="edit-btn" onclick={() => startEdit(item)}>编辑</button>
                     </td>
@@ -293,7 +360,7 @@
                 </tr>
               {:else}
                 <tr>
-                  <td colspan="6" class="empty-row">暂无匹配模型</td>
+                  <td colspan="7" class="empty-row">{usedOnly ? "当前筛选下没有已使用的模型" : "暂无匹配模型"}</td>
                 </tr>
               {/each}
             </tbody>
@@ -376,6 +443,42 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+  /* 「只看已使用」开关 + 用量列 + 未定价行 */
+  .used-toggle {
+    padding: 5px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-2);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .2s;
+    white-space: nowrap;
+  }
+  .used-toggle:hover { border-color: var(--primary); color: var(--text); }
+  .used-toggle.on {
+    background: rgba(var(--primary-rgb), .12);
+    border-color: var(--primary);
+    color: var(--primary);
+    font-weight: 600;
+  }
+  .usage-cell {
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  tr.unpriced td { background: rgba(var(--red-rgb), .07); }
+  .badge-unpriced {
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--red);
+    background: rgba(var(--red-rgb), .12);
+    vertical-align: middle;
   }
   .search-box {
     display: flex;
