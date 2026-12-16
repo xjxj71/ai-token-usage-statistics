@@ -1,11 +1,11 @@
 """Xiaomi MiMo Token Plan quota provider.
 
-The Xiaomi MiMo open platform (platform.xiaomimimo.com) authenticates
-console APIs via Xiaomi SSO cookies — there is no API-key endpoint for
-subscription balance.
+The Xiaomi MiMo open platform (mimo.mi.com) authenticates console APIs
+via Xiaomi SSO cookies — there is no API-key endpoint for subscription
+balance.
 
 When a valid ``cookie`` string is supplied (copied from the browser after
-logging into platform.xiaomimimo.com), we call:
+logging into mimo.mi.com), we call:
 
     GET /api/v1/tokenPlan/detail       — plan details (name, code, expiry)
     GET /api/v1/tokenPlan/usage        — Credits usage (used / limit / percent)
@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import UTC, datetime, timedelta
 
@@ -36,7 +37,61 @@ from backend.quota.base import (
 
 logger = logging.getLogger(__name__)
 
-_BASE_URL = "https://platform.xiaomimimo.com"
+# 平台已从 platform.xiaomimimo.com 迁到 mimo.mi.com/platform（登录态 Cookie 也随之
+# 从 api-platform_* 更名为 mimo-mi-st_*）。旧域名对所有请求——Cookie 是否有效都
+# 一样——回 302，且 Location 只剩 https://mimo.mi.com/platform/api/v1，丢掉了
+# /tokenPlan/… 后缀：自动跟随跳转只会落到「404 No static resource」，看起来像
+# Cookie 配错了。所以接口调用不跟随跳转，把 302 原样报出来。
+_BASE_URL = "https://mimo.mi.com/platform"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """让 API 调用的 3xx 直接以 HTTPError 抛出，而不是被 urllib 自动跟随。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _describe_http_error(exc: urllib.error.HTTPError, url: str) -> str:
+    """把 HTTPError 翻译成用户读得懂的原因——这段文字会直接显示在套餐卡片上。"""
+    try:
+        body = exc.read().decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 — 读不到响应体也不该掩盖状态码本身
+        body = ""
+
+    upstream = ""
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            upstream = str(parsed.get("message") or parsed.get("msg") or "").strip()
+    except ValueError:
+        pass
+
+    if exc.code == 401:
+        return "Cookie 已失效或未生效（接口返回 401），请重新登录 mimo.mi.com 后复制最新 Cookie"
+    if 300 <= exc.code < 400:
+        target = exc.headers.get("Location", "") if exc.headers else ""
+        return f"接口被重定向到 {target or '未知地址'}（HTTP {exc.code}），平台地址可能已变更"
+    path = urllib.parse.urlsplit(url).path
+    return f"接口返回 HTTP {exc.code}（{path}）" + (f"：{upstream}" if upstream else "")
+
+
+def _check_envelope(label: str, body: object) -> None:
+    """成功响应形如 ``{"code": 0, "message": "", "data": {...}}``。
+
+    非零 ``code`` 是上游的业务错误，此时 HTTP 状态仍可能是 200——不拦下的话
+    ``data`` 为空会被解析成「Unknown 套餐、已用 0」，并以接口数据的名义展示。
+    """
+    if not isinstance(body, dict):
+        raise TypeError(f"{label} 接口响应不是 JSON 对象")
+    code = body.get("code")
+    if code not in (None, 0):
+        message = str(body.get("message") or body.get("msg") or "").strip()
+        raise RuntimeError(f"{label} 接口返回错误：{message or '未知错误'}（code {code}）")
+
 
 # 旧模型名 → 现行 V2.6 模型名（mimo-v2.5 系列已于 2026-10-21 下线）。
 # 历史 token_usage 行仍可能带旧名，本地估算按现行倍率折算。
@@ -112,6 +167,9 @@ class XiaomiQuotaProvider(QuotaProvider):
             f"{_BASE_URL}/api/v1/tokenPlan/usage", headers
         )
 
+        _check_envelope("套餐详情", plan_detail)
+        _check_envelope("用量", usage)
+
         return self._parse_api_response(plan_detail, usage)
 
     def _parse_api_response(
@@ -186,8 +244,11 @@ class XiaomiQuotaProvider(QuotaProvider):
     async def _http_get(url: str, headers: dict[str, str]) -> dict:
         def _do() -> dict:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+            try:
+                with _opener.open(req, timeout=15) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                raise RuntimeError(_describe_http_error(exc, url)) from None
 
         return await asyncio.to_thread(_do)
 

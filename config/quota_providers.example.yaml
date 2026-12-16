@@ -22,6 +22,7 @@ providers:
 
   xiaomi:
     # 小米 MiMo Token Plan，session_token 为完整 Cookie 字符串
+    # （登录 mimo.mi.com 后，从浏览器 Network 面板的请求里复制整条 Cookie）
     enabled: false
     plan_type: standard
     session_token: "YOUR_XIAOMI_COOKIE"
