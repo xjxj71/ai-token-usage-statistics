@@ -29,6 +29,23 @@
   let updatedAt = $state("");
   let now = $state(Date.now());
 
+  // 后端 range=today 固定按 Asia/Shanghai 切日（resolve_range）；跨日重拉必须
+  // 与之对齐，而不是跟随本机时区（跨时区机器会与后端零点错位）。
+  const dayFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  function dayKeyOf(ms: number): string {
+    const parts = dayFmt.formatToParts(new Date(ms));
+    const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+    return `${pick("year")}-${pick("month")}-${pick("day")}`;
+  }
+  // 最近一次成功拉取所对应的业务日（以请求发起时刻计），以及跨日重试退避
+  let loadedDayKey = dayKeyOf(Date.now());
+  let lastDayReloadAt = 0;
+
   const ALL_CARDS = [
     { id: "today_tokens", label: "今日 Token" },
     { id: "today_cost", label: "今日费用" },
@@ -60,7 +77,10 @@
     return `${d >= 0 ? "↑" : "↓"} ${Math.abs(d).toFixed(1)}% 较昨日`;
   }
 
-  async function loadAll() {
+  async function loadAll(): Promise<boolean> {
+    // 以请求发起时刻的业务日记成功：若请求恰跨 0 点，返回的仍是前一日数据，
+    // loadedDayKey 停在旧日 → 下一秒 tick 会再拉一次。
+    const requestedDayKey = dayKeyOf(Date.now());
     try {
       const [s, c, q] = await Promise.all([
         fetchSummary({ range: "today", group_by: "agent", compare: "true" }),
@@ -71,11 +91,18 @@
       cacheRatio = c.overall_cache_ratio ?? 0;
       quotaItems = q.items ?? [];
       updatedAt = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      loadedDayKey = requestedDayKey;
       // 长驻窗口期间新 agent 进入默认监控（agents=[] 语义）
       fetchAgents().then((a) => (knownAgents = a)).catch(() => {});
+      return true;
     } catch (e) {
       console.warn("widget load failed", e);
+      return false;
     }
+  }
+
+  function refreshStatuses() {
+    fetchAgentStatus().then((r) => (statuses = r.agents)).catch(() => {});
   }
 
   // ── 窗口高度自适应（v0.2.1 ②）────────────────────────────────
@@ -127,7 +154,13 @@
     const es = createEventSource(
       () => loadAll(),
       () => (connected = false),
-      () => (connected = true),
+      () => {
+        connected = true;
+        // 重连补拉：断线/休眠期间可能错过 new_records（SSE 不补发历史事件），
+        // 服务重启或隔夜恢复后据此立刻对齐最新数据。
+        void loadAll();
+        refreshStatuses();
+      },
       (event: any) => {
         if (event?.type === "agent_status") {
           if (Array.isArray(event.agents)) statuses = event.agents;
@@ -145,8 +178,19 @@
         }
       },
     );
-    // 1s tick：驱动秒级「已运行/已完成」时长文案（v0.2.2 ⑤）
-    const tick = setInterval(() => (now = Date.now()), 1_000);
+    // 1s tick：驱动秒级「已运行/已完成」时长文案（v0.2.2 ⑤），并检测跨日：
+    // SSE 只在采集到新记录时推 new_records，隔夜/整天不用 agent 时 0 点后
+    // 没有任何事件，小组件的「今日」数据会停在昨天 → 跨日后主动重拉（今日
+    // 无用量即归 0）。失败按 10s 退避重试，直到成功对齐到新的一天。
+    const tick = setInterval(() => {
+      now = Date.now();
+      if (dayKeyOf(now) === loadedDayKey) return;
+      if (now - lastDayReloadAt < 10_000) return;
+      lastDayReloadAt = now;
+      void loadAll().then((ok) => {
+        if (ok) refreshStatuses();
+      });
+    }, 1_000);
     return () => {
       es.close();
       clearInterval(tick);

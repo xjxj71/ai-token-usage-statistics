@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **桌面小组件跨 0 点不刷新**：小组件只在收到「有新采集记录」的 SSE 事件时重拉数据，隔夜或整天不用 agent 时 0 点后没有任何事件，「今日」Token / 费用 / 缓存率 / 请求次数会一直停在昨天。现每秒 tick 检测与后端一致的上海时区跨日（休眠唤醒同样生效），跨日后主动重拉（今日无用量即归 0，失败 10s 退避重试）；SSE 重连时也补拉数据与 Agent 状态
 - **OpenClaw 重复计数**：`sessions.json` 的 `inputTokens` 等是会话累计计数器，旧采集器每次 `updatedAt` 前进就插一行全量，活跃会话被按更新次数倍数计入。现改为按会话状态推导增量（与 Hermes 同口径）；配套 `user_version=3` 一次性迁移，存量行按会话保留最新快照（真实库副本演练逐 agent 总量零偏差，迁移前自动备份）
 - **Hermes 漏采**：快速路径只 stat 主库 mtime/size，WAL 模式下两次 checkpoint 之间的写入全部被跳过。签名纳入 `-wal`（与 zcode 一致），hermes / hermes-win 同修
 - **保留期双重计数**：归档会删掉 Hermes 开放会话的旧小时行，而采集器每轮从 `session_marks` 重写全部小时行 → 同一用量同时存在于两表被 UNION 重复计入。归档/删除现跳过未结束（`raw_data` 无 `"ended": true`）的 hermes 行；归档成本对上报实际花费的 agent（hanako/hermes/openclaw）保留存储值，不再一律按目录价重算
