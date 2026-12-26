@@ -303,6 +303,41 @@ async def test_pre_upgrade_finalized_session_reopen_adds_without_replacing(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_pre_upgrade_reopen_same_hour_does_not_collide_with_old_row(tmp_path):
+    """Closed 10:05 and reopened 10:40: the old final row sits at H10, so the
+    reopened increment must use a distinct (hour+1s) key or the upsert would
+    overwrite the earlier total."""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    h_shift = "2026-11-25T10:00:01+00:00"
+    _write_state_db(db_path, [{"id": "s1", "started_at": started, "input": 500}])
+    collector = HermesCollector()
+    state = {
+        "last_poll_at": _at(10, 30).isoformat(),
+        "finalized_ids": ["s1"],
+        "last_tokens": {"s1": {"input": 450, "output": 0, "cache_read": 0, "cache_write": 0}},
+    }
+    records, state = await _poll(collector, db_path, state, _at(10, 40))
+    assert _shape(records) == [(h_shift, 50, 0, 0)]
+    assert records[0].replace_session is False
+
+    db = await _memory_db()
+    try:
+        await upsert_records(db, [
+            TokenRecord(timestamp=H10, agent="hermes", model=MODEL, session_id="s1",
+                        input_tokens=450, output_tokens=0, cache_read_tokens=0,
+                        raw_data='{"ended": true}'),
+        ])
+        await upsert_records(db, records)
+        rows = await db.execute_fetchall(
+            "SELECT timestamp, input_tokens FROM token_usage ORDER BY timestamp"
+        )
+        assert [(r[0], r[1]) for r in rows] == [(H10, 450), (h_shift, 50)]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_pre_upgrade_finalized_reopen_counts_usage_before_first_poll(tmp_path):
     """The session already has new usage by the first poll after reopening:
     the delta must come from the counters at the previous close (last_tokens),
