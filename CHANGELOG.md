@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- **范围边界漏计**：库内时间戳混用 `Z`、`+00:00` 与小数秒，字符串比较会误排正好落在范围边界那一秒的行——`16:00:00+00:00` / `16:00:00.500Z` 排在 `16:00:00Z` 之前，导致本地 00:00–01:00 的 Hermes 整点行从「今日」等范围中丢失（且终点边界同理）。汇总/趋势/会话/明细/热力图等全部范围过滤统一按 `YYYY-MM-DDTHH:MM:SS` 前缀比较，起点秒内各种格式都计入、终点秒全部排除
 - **OpenClaw 重复计数**：`sessions.json` 的 `inputTokens` 等是会话累计计数器，旧采集器每次 `updatedAt` 前进就插一行全量，活跃会话被按更新次数倍数计入。现改为按会话状态推导增量（与 Hermes 同口径）；配套 `user_version=3` 一次性迁移，存量行按会话保留最新快照（真实库副本演练逐 agent 总量零偏差，迁移前自动备份）
 - **Hermes 漏采**：快速路径只 stat 主库 mtime/size，WAL 模式下两次 checkpoint 之间的写入全部被跳过。签名纳入 `-wal`（与 zcode 一致），hermes / hermes-win 同修
 - **保留期双重计数**：归档会删掉 Hermes 开放会话的旧小时行，而采集器每轮从 `session_marks` 重写全部小时行 → 同一用量同时存在于两表被 UNION 重复计入。归档/删除现跳过未结束（`raw_data` 无 `"ended": true`）的 hermes 行；归档成本对上报实际花费的 agent（hanako/hermes/openclaw）保留存储值，不再一律按目录价重算

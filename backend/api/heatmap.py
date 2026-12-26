@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query
 
 from backend.api.range_utils import resolve_range
 from backend.db import database as db_module
-from backend.db.models import _usage_source
+from backend.db.models import _ts_bound, _usage_source
 
 router = APIRouter(tags=["heatmap"])
 
@@ -54,7 +54,7 @@ async def get_heatmap(
             FROM {source}
             WHERE timestamp >= ? AND timestamp < ?
             GROUP BY day, wd, hr""",
-        [from_ts, to_ts],
+        [_ts_bound(from_ts), _ts_bound(to_ts)],
     )
 
     start = datetime.fromisoformat(from_ts).astimezone(SHANGHAI).date()

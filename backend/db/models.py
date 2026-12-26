@@ -267,6 +267,24 @@ async def upsert_records(db: aiosqlite.Connection, records: Sequence[TokenRecord
     await db.commit()
 
 
+def _ts_bound(ts: str) -> str:
+    """Boundary string for lexicographic timestamp comparisons.
+
+    Stored timestamps come in several spellings (``...Z`` from JSONL
+    collectors, ``...+00:00`` from Hermes/mimo-code/opencode, with or without
+    fractional seconds).  Full-string comparison mis-orders an instant at the
+    exact boundary second against those variants: ``16:00:00+00:00`` sorts
+    before ``16:00:00Z`` and ``16:00:00.500Z`` also sorts before it, so rows
+    at a range's start second were dropped (e.g. Hermes's 00:00 local hourly
+    row was excluded from every "today" range).  Comparing on the 19-char
+    ``YYYY-MM-DDTHH:MM:SS`` prefix makes ``>=`` include every spelling of the
+    boundary second and ``<`` exclude all of them.
+    """
+    if len(ts) >= 19 and ts[10] == "T":
+        return ts[:19]
+    return ts
+
+
 def _build_where(
     agents: list[str] | None = None,
     models: list[str] | None = None,
@@ -305,10 +323,10 @@ def _build_where(
         params.append(session_id)
     if from_ts:
         clauses.append(f"{prefix}timestamp >= ?")
-        params.append(from_ts)
+        params.append(_ts_bound(from_ts))
     if to_ts:
         clauses.append(f"{prefix}timestamp < ?")
-        params.append(to_ts)
+        params.append(_ts_bound(to_ts))
     if q and q.strip():
         # LIKE wildcards typed by the user are matched literally
         needle = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

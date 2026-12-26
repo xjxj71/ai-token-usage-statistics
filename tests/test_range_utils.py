@@ -6,6 +6,48 @@ import pytest
 from fastapi import HTTPException
 
 from backend.api.range_utils import previous_window, resolve_range
+from backend.db.database import SCHEMA_SQL
+from backend.db.models import TokenRecord, fetch_summary, insert_records
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_range_boundary_covers_mixed_timestamp_spellings():
+    """Rows at the exact boundary second must be included by ``>=`` and
+    excluded by ``<`` regardless of ``Z`` / ``+00:00`` / fractional seconds.
+
+    Regression: ``16:00:00+00:00`` sorted before ``16:00:00Z`` and
+    ``16:00:00.500Z`` sorted before it too, so Hermes's hourly 00:00 local
+    row disappeared from every "today" range."""
+    import aiosqlite
+
+    db = await aiosqlite.connect(":memory:")
+    db.row_factory = aiosqlite.Row
+    try:
+        await db.executescript(SCHEMA_SQL)
+        stamps = [
+            "2026-12-25T15:59:59.999+00:00",  # before
+            "2026-12-25T16:00:00+00:00",      # boundary (Hermes hourly)
+            "2026-12-25T16:00:00.500Z",       # boundary second + fraction
+            "2026-12-25T16:00:00Z",           # boundary (Z collectors)
+            "2026-12-25T16:59:59+00:00",      # inside
+            "2026-12-25T17:00:00+00:00",      # to boundary
+            "2026-12-25T17:00:00.500Z",       # after to boundary
+            "2026-12-25T17:00:00Z",           # after to boundary
+        ]
+        await insert_records(db, [
+            TokenRecord(timestamp=ts, agent="hermes-win", model="boundary-model",
+                        session_id=f"s{i}", input_tokens=1)
+            for i, ts in enumerate(stamps)
+        ])
+        rows = await fetch_summary(
+            db, from_ts="2026-12-25T16:00:00Z", to_ts="2026-12-25T17:00:00Z"
+        )
+        assert len(rows) == 1
+        assert rows[0].input_tokens == 4
+        assert rows[0].call_count == 4
+    finally:
+        await db.close()
 
 
 @pytest.mark.unit
