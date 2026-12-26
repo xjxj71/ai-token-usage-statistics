@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import aiosqlite
@@ -42,6 +42,118 @@ def _activity_epoch(value: object) -> float | None:
     return None
 
 
+def _row_cost(row: object, model: str, cur: tuple[int, int, int, int]) -> float:
+    """Cumulative cost of a session row: the vendor-reported actual cost when
+    present, otherwise the pricing table's estimate for the counters."""
+    actual = row["actual_cost_usd"]  # type: ignore[index]
+    if actual and actual > 0:
+        return actual
+    return calculate_cost(model, *cur)
+
+
+def _baseline_cost(
+    row: object,
+    model: str,
+    base_cur: tuple[int, int, int, int],
+    cur: tuple[int, int, int, int],
+    cum_cost: float,
+) -> float:
+    """Cumulative cost at a reopened session's baseline.  A reported actual
+    cost is only known for the whole session, so scale it by the baseline's
+    share of tokens; otherwise bill the baseline counters at the table."""
+    actual = row["actual_cost_usd"]  # type: ignore[index]
+    if actual and actual > 0:
+        cur_total = sum(cur)
+        base_total = sum(base_cur)
+        if cur_total > 0 and base_total <= cur_total:
+            return cum_cost * base_total / cur_total
+        return cum_cost
+    return calculate_cost(model, *base_cur)
+
+
+def _mark_kind(mark: dict) -> str | None:
+    """A mark's provenance: ``full`` (watched from zero), ``reopened``
+    (prior rows already in the DB), ``seeded`` (first seen mid-session), or
+    None when unusable.  Marks written before this field existed are
+    inferred from their first hour's baseline (zeros → full)."""
+    kind = mark.get("kind")
+    if isinstance(kind, str):
+        return kind
+    hours = mark.get("hours")
+    if not isinstance(hours, list) or not hours or len(hours[0]) < 5:
+        return None
+    return "full" if all(v == 0 for v in hours[0][1:5]) else "seeded"
+
+
+def _records_match(records: list[TokenRecord], cur: tuple[int, int, int, int]) -> bool:
+    """True when the hourly rows add up to the session's authoritative
+    counters (a backward counter reset would otherwise lose tokens in a
+    ``replace_session``)."""
+    totals = (
+        sum(r.input_tokens for r in records),
+        sum(r.output_tokens for r in records),
+        sum(r.cache_read_tokens for r in records),
+        sum(r.cache_write_tokens for r in records),
+    )
+    return totals == cur
+
+
+def _advance_mark(
+    mark: dict, hour_now: str, cur: tuple[int, int, int, int], cum_cost: float
+) -> None:
+    """Roll a session mark into the current hour and record the latest
+    cumulative counters."""
+    if mark["hours"][-1][0] != hour_now:
+        mark["hours"].append([hour_now, *mark["last"]])
+    mark["last"] = [*cur, cum_cost]
+
+
+def _hour_records(
+    mark: dict,
+    *,
+    row_id: int,
+    session_id: str,
+    agent: str,
+    model: str,
+    seen_at: str,
+    ended: bool,
+    replace_session: bool,
+) -> list[TokenRecord]:
+    """Turn a mark's hour boundaries + latest counters into per-hour delta
+    rows (always absolute values, never incremental writes)."""
+    hours = mark["hours"]
+    records: list[TokenRecord] = []
+    for i, start in enumerate(hours):
+        end = hours[i + 1][1:] if i + 1 < len(hours) else mark["last"]
+        delta = [max(e - s, 0) for s, e in zip(start[1:], end)]
+        if not any(delta):
+            continue
+        records.append(
+            TokenRecord(
+                timestamp=start[0],
+                agent=agent,
+                model=model,
+                session_id=session_id,
+                input_tokens=int(delta[0]),
+                output_tokens=int(delta[1]),
+                cache_read_tokens=int(delta[2]),
+                cache_write_tokens=int(delta[3]),
+                cost_usd=round(delta[4], 6),
+                replace_session=replace_session,
+                raw_data=json.dumps(
+                    {
+                        "_row_id": row_id,
+                        "ended": ended,
+                        "mode": "delta",
+                        "last_seen": seen_at,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+        )
+    return records
+
+
 class HermesCollector(BaseCollector):
     """Collect token usage from Hermes state.db (sessions table).
 
@@ -56,9 +168,18 @@ class HermesCollector(BaseCollector):
       (the counters at the start of each hour), so a repeated poll upserts
       the same absolute values rather than adding to them: a lost or corrupt
       state file can never double count.
-    - **Closed session** — the session's rows are replaced by a single row
-      with the final totals taken straight from state.db, which also heals
-      whatever the hourly rows looked like.
+    - **Closed session** — for a session watched from its start, the hourly
+      rows are rewritten from the same marks with the final delta
+      (``replace_session`` drops the old rows first), so every hour keeps its
+      own timestamp — collapsing a cross-day session into one row stamped at
+      the session start moved all of the later day's usage onto the start
+      day.  The mark is kept so a reopened session still rebuilds the full
+      history on the next close.  A session first seen already closed (or
+      whose state was lost) has no marks: it falls back to one consolidated
+      row at the session start carrying state.db's totals, which heals
+      whatever rows were there before.  A session closed by an older
+      collector (finalized, no mark) that reopens only appends its new-hour
+      increments — prior rows already hold the earlier totals.
 
     ``last_tokens`` only tells *whether* a session's counters moved;
     unchanged sessions are skipped.
@@ -214,7 +335,14 @@ class HermesCollector(BaseCollector):
         last_poll_at: str | None = state.get("last_poll_at")
 
         now_utc = datetime.now(UTC)
-        hour_now = now_utc.replace(minute=0, second=0, microsecond=0).isoformat()
+        hour_start = now_utc.replace(minute=0, second=0, microsecond=0)
+        hour_now = hour_start.isoformat()
+        # Reopened legacy sessions may have an old row sitting at the exact
+        # hour boundary of the reopen hour (e.g. closed 22:00:22, reopened
+        # 22:56 the same hour).  Shifting their hour keys by one second keeps
+        # the new increment in its own row instead of overwriting that row
+        # through the (timestamp, agent, session_id, model) upsert key.
+        hour_reopened = (hour_start + timedelta(seconds=1)).isoformat()
         last_poll_ts: float | None = None
         if last_poll_at:
             try:
@@ -277,18 +405,6 @@ class HermesCollector(BaseCollector):
                 started_at = row["started_at"]
                 model = row["model"] or "unknown"
 
-                # Track session lifecycle
-                if ended_at is not None:
-                    max_closed_rowid = max(max_closed_rowid, row_id)
-                    if session_id not in new_finalized:
-                        new_finalized.append(session_id)
-                else:
-                    still_open.append(session_id)
-                    # Session reopened — remove from finalized so it's
-                    # not excluded from future queries
-                    if session_id in new_finalized:
-                        new_finalized.remove(session_id)
-
                 # Cumulative counters so far in this session
                 cur = (
                     row["input_tokens"] or 0,
@@ -296,14 +412,41 @@ class HermesCollector(BaseCollector):
                     row["cache_read_tokens"] or 0,
                     row["cache_write_tokens"] or 0,
                 )
-
                 prev = new_last_tokens.get(session_id, {})
-                tokens_changed = (
-                    cur[0] != prev.get("input", 0)
-                    or cur[1] != prev.get("output", 0)
-                    or cur[2] != prev.get("cache_read", 0)
-                    or cur[3] != prev.get("cache_write", 0)
+                prev_cur = (
+                    prev.get("input", 0),
+                    prev.get("output", 0),
+                    prev.get("cache_read", 0),
+                    prev.get("cache_write", 0),
                 )
+                cum_cost = _row_cost(row, model, cur)
+
+                # Track session lifecycle.  A finalized session that is open
+                # again was closed by an older collector (its mark was
+                # dropped then): its prior rows already hold the earlier
+                # totals, so start a fresh mark from the counters at the
+                # previous close (last_tokens) and only append the new usage
+                # on top of them.
+                if ended_at is not None:
+                    max_closed_rowid = max(max_closed_rowid, row_id)
+                    if session_id not in new_finalized:
+                        new_finalized.append(session_id)
+                else:
+                    still_open.append(session_id)
+                    if session_id in new_finalized:
+                        new_finalized.remove(session_id)
+                        if session_id not in new_marks:
+                            base_cur = cur
+                            if any(prev_cur) and all(p <= c for p, c in zip(prev_cur, cur)):
+                                base_cur = prev_cur
+                            base_cost = _baseline_cost(row, model, base_cur, cur, cum_cost)
+                            new_marks[session_id] = {
+                                "kind": "reopened",
+                                "hours": [[hour_reopened, *base_cur, base_cost]],
+                                "last": [*cur, cum_cost],
+                            }
+
+                tokens_changed = any(cur[i] != prev_cur[i] for i in range(4))
                 new_last_tokens[session_id] = {
                     "input": cur[0],
                     "output": cur[1],
@@ -313,19 +456,38 @@ class HermesCollector(BaseCollector):
                 if not tokens_changed:
                     continue
 
-                # Cost: prefer actual_cost if available, else calculate
-                # from the cumulative values
-                actual_cost = row["actual_cost_usd"]
-                cum_cost = (
-                    actual_cost
-                    if actual_cost and actual_cost > 0
-                    else calculate_cost(model, *cur)
-                )
                 seen_at = now_utc.isoformat()
 
                 if ended_at is not None:
-                    # Closed: one row with the session's final totals replaces
-                    # every hourly row the open phase left behind.
+                    mark = new_marks.get(session_id)
+                    kind = _mark_kind(mark) if isinstance(mark, dict) else None
+                    if mark is not None and kind in ("full", "reopened"):
+                        _advance_mark(
+                            mark,
+                            hour_reopened if kind == "reopened" else hour_now,
+                            cur,
+                            cum_cost,
+                        )
+                        hourly = _hour_records(
+                            mark,
+                            row_id=row_id,
+                            session_id=session_id,
+                            agent=self.name,
+                            model=model,
+                            seen_at=seen_at,
+                            ended=True,
+                            replace_session=kind == "full",
+                        )
+                        if kind == "reopened" or _records_match(hourly, cur):
+                            records.extend(hourly)
+                            continue
+                        # Counters went backwards — fall back to the
+                        # authoritative total row below rather than losing
+                        # tokens in a replace.
+                    # No usable mark (state loss, or first seen already
+                    # closed / with pre-existing usage): one consolidated row
+                    # at the session start carrying state.db's totals heals
+                    # whatever rows were there before.
                     new_marks.pop(session_id, None)
                     started = (
                         datetime.fromtimestamp(started_at, tz=UTC) if started_at else now_utc
@@ -358,49 +520,43 @@ class HermesCollector(BaseCollector):
                 mark = new_marks.get(session_id)
                 if mark is None:
                     # First sight of this session.  One created since the
-                    # previous poll starts from zero; anything older may
-                    # carry usage from before we watched it, so its current
-                    # counters become the baseline.
+                    # previous poll starts from zero ("full" history); anything
+                    # older may carry usage from before we watched it, so its
+                    # current counters become the baseline ("seeded").
                     is_new = (
                         last_poll_ts is not None
                         and bool(started_at)
                         and started_at > last_poll_ts
                     )
+                    kind = "full" if is_new else "seeded"
                     base = [0, 0, 0, 0, 0.0] if is_new else [*cur, cum_cost]
-                    mark = {"hours": [[hour_now, *base]], "last": [*cur, cum_cost]}
+                    mark = {
+                        "kind": kind,
+                        "hours": [[hour_now, *base]],
+                        "last": [*cur, cum_cost],
+                    }
                     new_marks[session_id] = mark
-                if mark["hours"][-1][0] != hour_now:
-                    mark["hours"].append([hour_now, *mark["last"]])
-                mark["last"] = [*cur, cum_cost]
-
-                hours = mark["hours"]
-                for i, start in enumerate(hours):
-                    end = hours[i + 1][1:] if i + 1 < len(hours) else mark["last"]
-                    delta = [max(e - s, 0) for s, e in zip(start[1:], end)]
-                    if not any(delta):
-                        continue
-                    records.append(
-                        TokenRecord(
-                            timestamp=start[0],
-                            agent=self.name,
-                            model=model,
-                            session_id=session_id,
-                            input_tokens=int(delta[0]),
-                            output_tokens=int(delta[1]),
-                            cache_read_tokens=int(delta[2]),
-                            cache_write_tokens=int(delta[3]),
-                            cost_usd=round(delta[4], 6),
-                            raw_data=json.dumps(
-                                {
-                                    "_row_id": row_id,
-                                    "ended": False,
-                                    "mode": "delta",
-                                    "last_seen": seen_at,
-                                },
-                                ensure_ascii=False,
-                            ),
-                        )
+                else:
+                    if "kind" not in mark:
+                        mark["kind"] = _mark_kind(mark)
+                    _advance_mark(
+                        mark,
+                        hour_reopened if _mark_kind(mark) == "reopened" else hour_now,
+                        cur,
+                        cum_cost,
                     )
+                records.extend(
+                    _hour_records(
+                        mark,
+                        row_id=row_id,
+                        session_id=session_id,
+                        agent=self.name,
+                        model=model,
+                        seen_at=seen_at,
+                        ended=False,
+                        replace_session=False,
+                    )
+                )
 
             # Message-level activity of the open sessions — the monitor's
             # last-activity hint, and its liveness gate only when turn
@@ -450,10 +606,6 @@ class HermesCollector(BaseCollector):
                     leases_expires_max = float(raw_max)
             except sqlite3.Error as e:
                 logger.debug("Hermes: session_turn_leases unavailable: %s", e)
-
-        # Marks only matter while a session is open.
-        open_set = set(still_open)
-        new_marks = {sid: m for sid, m in new_marks.items() if sid in open_set}
 
         new_state = {
             "closed_up_to_rowid": max_closed_rowid,

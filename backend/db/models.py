@@ -60,7 +60,8 @@ class TokenRecord:
     cost_usd: float = 0.0
     raw_data: str = ""
     id: int | None = None
-    # Upsert-only flag: replace every row of (agent, session_id) with this one.
+    # Upsert-only flag: replace every row of (agent, session_id) with the
+    # batch carrying this flag.
     replace_session: bool = False
 
 
@@ -69,7 +70,9 @@ class TokenRecord:
 # * ``input_tokens`` 恒为「未命中缓存」的输入，缓存读/写各归各列。zcode 源库的
 #   ``input_tokens`` 是含缓存读取的完整提示词长度，采集器入库前已换算。
 # * 每一行都是真实增量，不是会话累计快照。Hermes 源库存的是会话累计值，采集器
-#   为进行中的会话按小时写增量、会话结束时合并成一行总量。
+#   为进行中的会话按小时写增量；会话结束时按小时增量重写该会话各行（跨天会话
+#   保持每小时/每天的归属），只有缺少会话标记（状态丢失、升级前已关闭等）时
+#   才合并成一行总量。
 #
 # 2026-11-25 之前入库的行不符合上述约定，由 user_version=2 的数据迁移
 # （backend/db/data_migrations.py）一次性归一。
@@ -205,9 +208,10 @@ async def upsert_records(db: aiosqlite.Connection, records: Sequence[TokenRecord
     """Insert new records or update existing ones.
 
     The same (timestamp, agent, session_id, model) row gets updated with the
-    latest values on each poll.  A record flagged ``replace_session`` (a
-    Hermes session that just closed) first drops every existing row of that
-    session, so the final total replaces the hourly rows.
+    latest values on each poll.  A record flagged ``replace_session`` (the
+    hourly rewrite of a Hermes session that just closed) first drops every
+    existing row of that session, so the freshly written rows replace the
+    previous ones.
 
     The DO UPDATE carries a no-op guard: a row whose token/cost/project values
     are unchanged is not rewritten (Hermes re-emits an open session's earlier

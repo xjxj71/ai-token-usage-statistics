@@ -1,10 +1,9 @@
 """Windows-native Hermes state.db collector.
 
 Reads ``%LOCALAPPDATA%\\hermes\\state.db`` directly — no WSL copy needed.
-Inherits the session-tracking logic (hourly increments for open sessions,
-one consolidated row per closed session) from
-:class:`backend.collectors.hermes.HermesCollector` by overriding *only* the
-data-source acquisition step (:meth:`collect`).
+Inherits the session-tracking logic (hourly increment rows, rewritten per
+hour on close) from :class:`backend.collectors.hermes.HermesCollector` by
+overriding *only* the data-source acquisition step (:meth:`collect`).
 
 State isolation
 ---------------

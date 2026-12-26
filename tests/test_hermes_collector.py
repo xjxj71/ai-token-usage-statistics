@@ -116,7 +116,7 @@ def _shape(records):
 
 
 @pytest.mark.asyncio
-async def test_open_session_writes_hourly_increments_then_consolidates(tmp_path):
+async def test_open_session_writes_hourly_increments_then_finalizes_hourly(tmp_path):
     db_path = tmp_path / "state.db"
     started = int(_at(10, 1).timestamp())
     price = MODEL_PRICING[MODEL]
@@ -154,12 +154,17 @@ async def test_open_session_writes_hourly_increments_then_consolidates(tmp_path)
     records, _ = await _poll(collector, db_path, state, _at(11, 20))
     assert records == []
 
-    # The session closes: one row with the session total replaces the hourly rows.
+    # The session closes: the hourly rows are rewritten from the full
+    # history with the final delta — NOT collapsed into one row stamped at
+    # the session start (that moved a cross-day session's whole usage onto
+    # its start day, making today show 0 once the session closed).
     write(450, 45, 4300, ended=started + 5000)
     records, state = await _poll(collector, db_path, state, _at(11, 40))
-    assert _shape(records) == [(H10, 450, 45, 4300)]
-    assert records[0].replace_session is True
-    assert "s1" not in state["session_marks"]
+    assert _shape(records) == [(H10, 250, 25, 2400), (H11, 200, 20, 1900)]
+    assert all(r.replace_session is True for r in records)
+    # The mark is kept so a reopened session can still rebuild its full
+    # hourly history on the next close.
+    assert state["session_marks"]["s1"]["kind"] == "full"
     assert "s1" in state["finalized_ids"]
 
     db = await _memory_db()
@@ -168,12 +173,156 @@ async def test_open_session_writes_hourly_increments_then_consolidates(tmp_path)
         assert len(await db.execute_fetchall("SELECT id FROM token_usage")) == 2
         await upsert_records(db, records)
         rows = await db.execute_fetchall(
-            "SELECT input_tokens, output_tokens, cache_read_tokens, cost_usd FROM token_usage"
+            "SELECT input_tokens, output_tokens, cache_read_tokens, cost_usd "
+            "FROM token_usage ORDER BY timestamp"
         )
-        assert [(r[0], r[1], r[2]) for r in rows] == [(450, 45, 4300)]
-        assert rows[0][3] == pytest.approx(cost_from_prices(price, 450, 45, 4300))
+        assert [(r[0], r[1], r[2]) for r in rows] == [(250, 25, 2400), (200, 20, 1900)]
+        assert sum(r[3] for r in rows) == pytest.approx(cost_from_prices(price, 450, 45, 4300))
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_cross_day_close_keeps_each_hour_on_its_own_day(tmp_path):
+    """A session spanning midnight must attribute usage to the hour it was
+    spent, even after closing (regression: the consolidated row used the
+    session-start timestamp, zeroing out the second day)."""
+    db_path = tmp_path / "state.db"
+    started = int(datetime(2026, 11, 25, 23, 1, tzinfo=UTC).timestamp())
+    day1 = "2026-11-25T23:00:00+00:00"
+    day2 = "2026-11-26T00:00:00+00:00"
+
+    def write(inp: int, ended: int | None = None) -> None:
+        _write_state_db(
+            db_path, [{"id": "s1", "started_at": started, "ended_at": ended, "input": inp}]
+        )
+
+    collector = HermesCollector()
+    state = {"last_poll_at": datetime(2026, 11, 25, 23, 0, tzinfo=UTC).isoformat()}
+
+    write(100)
+    records, state = await _poll(collector, db_path, state, datetime(2026, 11, 25, 23, 30, tzinfo=UTC))
+    assert _shape(records) == [(day1, 100, 0, 0)]
+
+    write(400)
+    records, state = await _poll(collector, db_path, state, datetime(2026, 11, 26, 0, 10, tzinfo=UTC))
+    assert _shape(records) == [(day1, 100, 0, 0), (day2, 300, 0, 0)]
+
+    write(450, ended=started + 6000)
+    records, state = await _poll(collector, db_path, state, datetime(2026, 11, 26, 0, 40, tzinfo=UTC))
+    assert _shape(records) == [(day1, 100, 0, 0), (day2, 350, 0, 0)]
+    assert all(r.replace_session is True for r in records)
+
+
+@pytest.mark.asyncio
+async def test_reopened_session_keeps_full_hourly_history_across_closes(tmp_path):
+    """Closed then reopened: the retained mark keeps the whole session's
+    hourly history, so the next close still rewrites every hour (not just
+    the reopened part) with the cumulative total."""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    h12 = "2026-11-25T12:00:00+00:00"
+
+    def write(inp: int, ended: int | None = None) -> None:
+        _write_state_db(
+            db_path, [{"id": "s1", "started_at": started, "ended_at": ended, "input": inp}]
+        )
+
+    collector = HermesCollector()
+    state = {"last_poll_at": _at(10, 0).isoformat()}
+    write(100)
+    _, state = await _poll(collector, db_path, state, _at(10, 5))
+    write(400)
+    _, state = await _poll(collector, db_path, state, _at(11, 10))
+    write(450, ended=started + 5000)
+    _, state = await _poll(collector, db_path, state, _at(11, 40))
+
+    # Reopened with more usage.
+    write(500)
+    records, state = await _poll(collector, db_path, state, _at(12, 5))
+    assert _shape(records) == [(H10, 100, 0, 0), (H11, 350, 0, 0), (h12, 50, 0, 0)]
+    assert all(r.replace_session is False for r in records)
+    write(650, ended=started + 9000)
+    records, _ = await _poll(collector, db_path, state, _at(12, 40))
+    assert _shape(records) == [(H10, 100, 0, 0), (H11, 350, 0, 0), (h12, 200, 0, 0)]
+    assert all(r.replace_session is True for r in records)
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_finalized_session_reopen_adds_without_replacing(tmp_path):
+    """A session closed by an older collector has a final row but no mark.
+    Reopening it must add only the new usage on top of that row — replacing
+    the session would wipe the earlier total."""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    h13 = "2026-11-25T13:00:01+00:00"
+
+    def write(inp: int, ended: int | None = None) -> None:
+        _write_state_db(
+            db_path, [{"id": "s1", "started_at": started, "ended_at": ended, "input": inp}]
+        )
+
+    collector = HermesCollector()
+    state = {
+        "last_poll_at": _at(12, 0).isoformat(),
+        "finalized_ids": ["s1"],
+        "last_tokens": {"s1": {"input": 450, "output": 0, "cache_read": 0, "cache_write": 0}},
+    }
+
+    # Reopens with the same counters (no usage yet): mark it reopened.
+    write(450)
+    records, state = await _poll(collector, db_path, state, _at(13, 5))
+    assert records == []
+    assert state["session_marks"]["s1"]["kind"] == "reopened"
+
+    write(500)
+    records, state = await _poll(collector, db_path, state, _at(13, 20))
+    assert _shape(records) == [(h13, 50, 0, 0)]
+    assert records[0].replace_session is False
+
+    write(600, ended=started + 9000)
+    records, _ = await _poll(collector, db_path, state, _at(13, 40))
+    assert _shape(records) == [(h13, 150, 0, 0)]
+    assert records[0].replace_session is False
+
+    # The old final row survives next to the new increment.
+    db = await _memory_db()
+    try:
+        await upsert_records(db, [
+            TokenRecord(timestamp=H10, agent="hermes", model=MODEL, session_id="s1",
+                        input_tokens=450, output_tokens=0, cache_read_tokens=0,
+                        raw_data='{"ended": true}'),
+        ])
+        await upsert_records(db, records)
+        rows = await db.execute_fetchall(
+            "SELECT input_tokens FROM token_usage ORDER BY timestamp"
+        )
+        assert [r[0] for r in rows] == [450, 150]
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_finalized_reopen_counts_usage_before_first_poll(tmp_path):
+    """The session already has new usage by the first poll after reopening:
+    the delta must come from the counters at the previous close (last_tokens),
+    not from the freshly observed counters."""
+    db_path = tmp_path / "state.db"
+    started = int(_at(10, 1).timestamp())
+    h13 = "2026-11-25T13:00:01+00:00"
+    _write_state_db(
+        db_path, [{"id": "s1", "started_at": started, "input": 500}]
+    )
+    collector = HermesCollector()
+    state = {
+        "last_poll_at": _at(12, 0).isoformat(),
+        "finalized_ids": ["s1"],
+        "last_tokens": {"s1": {"input": 450, "output": 0, "cache_read": 0, "cache_write": 0}},
+    }
+    records, state = await _poll(collector, db_path, state, _at(13, 5))
+    assert _shape(records) == [(h13, 50, 0, 0)]
+    assert records[0].replace_session is False
+    assert state["session_marks"]["s1"]["kind"] == "reopened"
 
 
 @pytest.mark.asyncio
@@ -309,13 +458,16 @@ async def test_reopened_session_continues_from_its_final_total(tmp_path):
     records, state = await _poll(collector, db_path, {}, _at(12, 0))
     assert _shape(records) == [(H10, 450, 0, 0)]
 
-    # Reopened (ended_at cleared) with more usage since.
+    # Reopened (ended_at cleared) with more usage since — the gap from the
+    # closed total (450) to the first reopened observation (700) is counted
+    # in the reopen hour, not dropped.
     write(700, None)
     records, state = await _poll(collector, db_path, state, _at(13, 5))
-    assert records == []           # seeded at the current counters
+    assert _shape(records) == [("2026-11-25T13:00:01+00:00", 250, 0, 0)]
+    assert records[0].replace_session is False
     write(800, None)
     records, _ = await _poll(collector, db_path, state, _at(13, 20))
-    assert _shape(records) == [("2026-11-25T13:00:00+00:00", 100, 0, 0)]
+    assert _shape(records) == [("2026-11-25T13:00:01+00:00", 350, 0, 0)]
     assert "s1" not in state["finalized_ids"]
 
 

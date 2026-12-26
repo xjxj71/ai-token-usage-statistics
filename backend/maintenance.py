@@ -263,9 +263,9 @@ _REPORTED_COST_AGENTS = ("hanako", "hermes", "hermes-win", "openclaw")
 # Open Hermes sessions are re-derived from session_marks on every poll: the
 # collector re-upserts ALL their hour rows, including ones older than the
 # cutoff.  Archiving those hours would leave the same usage in both tables
-# (aggregate reads UNION them) → double counting.  Only consolidated final
-# rows (raw_data "ended": true) are safe to archive; hour rows stay raw until
-# the session closes and replace_session collapses them into one final row.
+# (aggregate reads UNION them) → double counting.  Only rows of closed
+# sessions (raw_data "ended": true) are safe to archive; open-session hour
+# rows stay raw until the session closes and rewrites them as ended rows.
 # Bare column names (no alias): shared by the archive SELECT and the DELETE,
 # and SQLite's DELETE target cannot carry an alias.
 _ARCHIVABLE_WHERE = """
