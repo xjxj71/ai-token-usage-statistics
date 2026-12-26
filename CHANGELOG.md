@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Added
-- **常用 Agent 统计补全**：新增 15 个采集器 —— Qwen Code、Gemini CLI、GitHub Copilot CLI、Cline、Roo Code、Kilo Code、Continue、Aider、Cursor、Windsurf、Trae、Qoder 国内版、WorkBuddy、豆包（trajectory 估算，标注 estimated）、百度搭子 DuMate；采集器按各自本地落盘格式增量读取，统一未缓存输入/输出/缓存读/缓存写/推理 token/费用口径；前端补齐各主题 Agent 配色。Aider 仅在启用 `--analytics-log` 时本地有用量；Trae tokenUsage 为零或云端时跳过；豆包本地无精确输出账本，输入/输出为轨迹估算
-- **统一文件扫描工具**：`file_scan.py` 提供 JSONL 字节水位增量扫描（截断/半行/毒行容错）与 JSON 快照签名扫描，供新采集器共用
-
 ### Fixed
 - **OpenClaw 重复计数**：`sessions.json` 的 `inputTokens` 等是会话累计计数器，旧采集器每次 `updatedAt` 前进就插一行全量，活跃会话被按更新次数倍数计入。现改为按会话状态推导增量（与 Hermes 同口径）；配套 `user_version=3` 一次性迁移，存量行按会话保留最新快照（真实库副本演练逐 agent 总量零偏差，迁移前自动备份）
 - **Hermes 漏采**：快速路径只 stat 主库 mtime/size，WAL 模式下两次 checkpoint 之间的写入全部被跳过。签名纳入 `-wal`（与 zcode 一致），hermes / hermes-win 同修
@@ -127,6 +123,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复新模型自动入库时一律以 0 价插入、挡住 YAML 已配置定价的问题（`glm-5.3` 费用显示为 0 的根因）；已有 0 价行可通过定价表或 API 修正
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
+
+## [0.2.9] - 2026-12-27
+
+### Added
+- **常用 Agent 统计补全**：新增 15 个采集器 —— Qwen Code、Gemini CLI、GitHub Copilot CLI、Cline、Roo Code、Kilo Code、Continue、Aider、Cursor、Windsurf、Trae、Qoder 国内版、WorkBuddy、豆包（trajectory 估算，标注 estimated）、百度搭子 DuMate；采集器按各自本地落盘格式增量读取，统一未缓存输入/输出/缓存读/缓存写/推理 token/费用口径；前端补齐各主题 Agent 配色。Aider 仅在启用 `--analytics-log` 时本地有用量；Trae tokenUsage 为零或云端时跳过；豆包本地无精确输出账本，输入/输出为轨迹估算
+- **统一文件扫描工具**：`file_scan.py` 提供 JSONL 字节水位增量扫描（截断/半行/毒行容错）与 JSON 快照签名扫描，供新采集器共用
 
 ## [0.2.8] - 2026-12-26
 
