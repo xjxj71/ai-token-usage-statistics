@@ -173,7 +173,7 @@
 <div class="chart-card" use:tilt={{ max: 1.5 }}>
   <h3 class="chart-title">项目消耗分布</h3>
   {#if !breakdown?.length}
-    <div class="empty-hint">当前范围内没有带项目信息的记录（仅 claude-code / openclaude / zcode / codex / qoder 提供工作目录数据）</div>
+    <div class="empty-hint">当前范围内没有带项目信息的记录（需要 Agent 在本地记录工作目录，如 claude-code / codex / zcode / cursor / qwen-code 等）</div>
   {/if}
   <div bind:this={chartEl} class="chart-body" style="height:{getChartHeight()}"></div>
 </div>

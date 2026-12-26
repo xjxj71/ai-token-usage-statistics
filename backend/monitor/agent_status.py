@@ -189,6 +189,21 @@ PROCESS_PATTERNS: dict[str, tuple[str, ...]] = {
     "opencode": ("opencode",),
     "openclaude": ("openclaude",),
     "hanako": ("hanako",),
+    "qwen-code": ("qwen",),
+    "gemini-cli": ("gemini",),
+    "github-copilot": ("copilot",),
+    "cline": ("cline",),
+    "roo-code": ("roo-cline", "roo-code"),
+    "kilo-code": ("kilocode", "kilo-code"),
+    "continue": ("continue",),
+    "aider": ("aider",),
+    "cursor": ("cursor",),
+    "windsurf": ("windsurf",),
+    "trae": ("trae",),
+    "qoder-cn": ("qoder",),
+    "workbuddy": ("workbuddy", "codebuddy"),
+    "doubao": ("doubao",),
+    "dumate": ("dumate", "qianfan"),
 }
 
 

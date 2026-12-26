@@ -406,3 +406,25 @@ uvicorn backend.main:app --reload
 | OpenClaude | 78 条 | Windows 本地采集，模型 mimo-v2.5-pro，3 个 session |
 | ZCode | 226 条 | Windows 本地采集，`model_usage` 表直读，模型 glm-5.3，覆盖 2026-08-29 |
 | Qoder | 9 条 | Windows 本地采集（国际版），7 条逐请求（权限检查转储）+ 2 条 compact，模型 kmodel_latest，覆盖 2026-11-23 |
+
+---
+
+## 新增常用 Agent（2026-12）
+
+以下采集器均为零侵入本地读取（Aider 除外），路径遇到环境变量覆盖时会优先使用覆盖值：
+
+| Agent | 数据位置 | 说明 |
+|---|---|---|
+| Qwen Code | `~/.qwen/projects/**/chats/*.jsonl` | 优先解析 `ui_telemetry` 的 `qwen-code.api_response`（含完整 token 计数），无遥测的旧版回退 assistant `usageMetadata`；`input` 含缓存，入库拆分未缓存输入 + 缓存读 |
+| Gemini CLI | `~/.gemini/tmp/**/chats/**/*.jsonl`（旧版 `.json`） | `type="gemini"` 消息的 `tokens {input, output, cached, thoughts}`，`GEMINI_CLI_HOME` 可覆盖 |
+| GitHub Copilot CLI | `~/.copilot/session-state/*/events.jsonl` | 优先逐调用 `session.usage_record`，旧版回退 `session.shutdown` 的 `modelMetrics`；`COPILOT_HOME` 可覆盖 |
+| Cline / Roo Code / Kilo Code（旧版） | VS Code globalStorage 对应扩展目录下 `tasks/*/ui_messages.json` | 解析 `api_req_started` / `deleted_api_reqs` / `subagent_usage` 的 `tokensIn/Out/cacheReads/cacheWrites/cost`；模型取 `task_metadata.json` 的 `model_usage` 时间线；Cline CLI 还读 `~/.cline/data` |
+| Kilo Code 7.x | `~/.local/share/kilo/kilo.db` | OpenCode 同构 SQLite `message` 表，`KILO_DB` 可覆盖 |
+| Continue | `~/.continue/sessions/*.json`（含 `sessions.json` 的 `dateCreated`） | 会话级累计 `usage` 做增量差分；`CONTINUE_GLOBAL_DIR` 可覆盖 |
+| Aider | `AIDER_ANALYTICS_LOG` 或 `~/.aider/analytics.jsonl` | Aider 默认不落盘用量；需启动时加 `--analytics-log <file>`（日志中的 `message_send` 事件） |
+| Cursor / Windsurf | `%APPDATA%\<Editor>\User\globalStorage\state.vscdb` 的 `cursorDiskKV` `bubbleId:*` | 读取 bubble 的 `tokenCount` / `usage`；Cursor 部分版本本地为 0 则跳过（真实用量仅云端/Admin API）；工作目录来自 `workspaceStorage` |
+| Trae / Trae CN | `%APPDATA%\Trae*\User\{globalStorage,workspaceStorage}\state.vscdb` | 读取 `memento/icube-ai-agent-storage` 中 assistant 消息的 `tokenUsage`；本地为 0 或云端数据会跳过 |
+| Qoder 国内版 | `~/.qoder-cn/logs/runs/*/qodercli.log`、`~/.qoder-cn/projects/**/*.jsonl` | 与国际版同一解析器，`QODERCN_CONFIG_DIR` 可覆盖；Electron 壳本地不保存逐请求 token |
+| WorkBuddy | `~/.workbuddy/projects/**/*.jsonl`（国际版 `~/.workbuddy-ai/projects`） | 读取 `providerData.rawUsage`（或 Agents SDK `providerData.usage`）；`<session>/subagents/*.jsonl` 归属父会话 |
+| 豆包（估算） | `%LOCALAPPDATA%\Doubao\User Data\<profile>\.doubao\agent_mode\workspace\.sessions\**\trajectory.jsonl` | 本地无精确用量账本（精确输入在 IndexedDB LevelDB，未解码）；按轨迹估算输入（固定开销 13.2k + 上下文，上限 232k）与输出，`raw_data.estimated=true`；输出永远为估算值 |
+| 百度搭子（DuMate） | `%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\<install-id>\data\opencode\opencode.db` | 仅统计 `QianfanPersonalQuota` 提供商，输出扣除 reasoning 子集；`DUMATE_HOME` 可覆盖 |

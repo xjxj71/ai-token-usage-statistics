@@ -982,8 +982,10 @@ async def test_agent_status_api(client, quiet_signals):
 
     r = await client.get("/api/agent-status")
     assert r.status_code == 200
+    from backend.collectors.registry import COLLECTORS
+
     agents = {a["agent"]: a for a in r.json()["agents"]}
-    assert len(agents) == 11
+    assert len(agents) == len(COLLECTORS)
     assert agents["zcode"]["state"] == "running"
     assert agents["codex"]["state"] == "idle"
     assert agents["zcode"]["last_activity"] is not None

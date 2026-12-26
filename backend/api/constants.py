@@ -7,4 +7,9 @@ IGNORED_MODELS = {"0", "unknown", ""}
 SUPPORTED_AGENTS = {
     "hermes", "hermes-win", "claude-code", "openclaw", "openclaude",
     "hanako", "mimo-code", "opencode", "zcode", "codex", "qoder",
+    "qwen-code", "gemini-cli", "github-copilot",
+    "cline", "roo-code", "kilo-code",
+    "continue", "aider",
+    "cursor", "windsurf", "trae", "qoder-cn",
+    "workbuddy", "doubao", "dumate",
 }

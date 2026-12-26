@@ -5,17 +5,32 @@ import logging
 from collections.abc import Sequence
 
 from backend.collectors import health
+from backend.collectors.aider import AiderCollector
 from backend.collectors.base import BaseCollector
 from backend.collectors.claude_code import ClaudeCodeCollector
+from backend.collectors.cline import ClineCollector
 from backend.collectors.codex import CodexCollector
+from backend.collectors.continue_agent import ContinueCollector
+from backend.collectors.copilot import CopilotCollector
+from backend.collectors.cursor import CursorCollector
+from backend.collectors.doubao import DoubaoCollector
+from backend.collectors.dumate import DuMateCollector
+from backend.collectors.gemini_cli import GeminiCliCollector
 from backend.collectors.hanako import HanakoCollector
 from backend.collectors.hermes import HermesCollector
 from backend.collectors.hermes_win import HermesWindowsCollector
+from backend.collectors.kilo_code import KiloCodeCollector
 from backend.collectors.mimo_code import MimoCodeCollector
 from backend.collectors.open_code import OpenCodeCollector
 from backend.collectors.openclaude import OpenClaudeCollector
 from backend.collectors.openclaw import OpenClawCollector
 from backend.collectors.qoder import QoderCollector
+from backend.collectors.qoder_cn import QoderCnCollector
+from backend.collectors.qwen_code import QwenCodeCollector
+from backend.collectors.roo_code import RooCodeCollector
+from backend.collectors.trae import TraeCollector
+from backend.collectors.windsurf import WindsurfCollector
+from backend.collectors.workbuddy import WorkBuddyCollector
 from backend.collectors.zcode import ZcodeCollector
 from backend.config import settings
 from backend.db.database import get_db
@@ -51,6 +66,21 @@ COLLECTORS: list[BaseCollector] = [
     ZcodeCollector(),
     CodexCollector(),
     QoderCollector(),
+    QwenCodeCollector(),
+    GeminiCliCollector(),
+    CopilotCollector(),
+    ClineCollector(),
+    RooCodeCollector(),
+    KiloCodeCollector(),
+    ContinueCollector(),
+    AiderCollector(),
+    CursorCollector(),
+    WindsurfCollector(),
+    TraeCollector(),
+    QoderCnCollector(),
+    WorkBuddyCollector(),
+    DoubaoCollector(),
+    DuMateCollector(),
 ]
 
 _task: asyncio.Task | None = None

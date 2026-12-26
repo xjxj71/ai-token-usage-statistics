@@ -12,9 +12,9 @@
 
 ## 功能特性
 
-- **多 Agent 支持**：采集 Claude Code、Hermes（WSL + Windows）、OpenClaw、OpenClaude、MimoCode、OpenCode、ZCode、Codex、Qoder（国际版）的 Token 用量
+- **多 Agent 支持**：采集 Claude Code、Hermes（WSL + Windows）、OpenClaw、OpenClaude、MimoCode、OpenCode、ZCode、Codex、Qoder（国际版 / 国内版）、Qwen Code、Gemini CLI、GitHub Copilot、Cline、Roo Code、Kilo Code、Continue、Aider、Cursor、Windsurf、Trae、WorkBuddy、豆包（估算）、百度搭子（DuMate）的 Token 用量
 - **实时仪表盘**：基于 SSE 推送更新，无需刷新页面
-- **项目维度分析**：按工作目录统计各项目（repo）的 Token 消耗与费用，支持项目筛选（数据来自 claude-code / openclaude / zcode / codex / qoder 的会话目录）
+- **项目维度分析**：按工作目录统计各项目（repo）的 Token 消耗与费用，支持项目筛选（多数采集器提供工作目录数据）
 - **思考 Token 统计**：单独统计推理模型的思考（reasoning）Token，覆盖 zcode / opencode / mimocode / codex
 - **会话明细钻取**：会话级汇总列表，点击行内展开查看该会话的每条请求明细
 - **环比对比**：统计卡展示较上一周期（今日→昨日同时段、7 天→前 7 天）的涨跌
@@ -147,6 +147,21 @@ npm run build      # 生产构建（由 FastAPI 托管）
 | ZCode | db.sqlite (SQLite) | — | `~/.zcode/cli/db/db.sqlite`（Windows 本地，快照后读取） |
 | Codex | session JSONL | — | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（Windows 本地，直接读取） |
 | Qoder（国际版） | qodercli.log + 会话 JSONL | — | `~/.qoder/logs/runs/*/qodercli.log`、`~/.qoder/projects/**/*.jsonl`（Windows 本地，直接读取） |
+| Qoder（国内版） | qodercli.log + 会话 JSONL | — | `~/.qoder-cn/logs/runs/*/qodercli.log`、`~/.qoder-cn/projects/**/*.jsonl`（`QODERCN_CONFIG_DIR` 可覆盖） |
+| Qwen Code | session JSONL | — | `~/.qwen/projects/**/chats/*.jsonl` |
+| Gemini CLI | session JSONL / legacy JSON | — | `~/.gemini/tmp/**/chats/**/*.jsonl`（`GEMINI_CLI_HOME` 可覆盖） |
+| GitHub Copilot CLI | session events JSONL | — | `~/.copilot/session-state/*/events.jsonl`（`COPILOT_HOME` 可覆盖） |
+| Cline | task ui_messages.json | — | VS Code globalStorage `saoudrizwan.claude-dev`；或 `~/.cline/data` / `CLINE_DATA_DIR` |
+| Roo Code | task ui_messages.json | — | VS Code globalStorage `RooVeterinaryInc.roo-cline`；或 `~/.roo` |
+| Kilo Code | task JSON + SQLite | — | VS Code globalStorage `kilocode.kilo-code` / `~/.kilo*`；或 `~/.local/share/kilo/kilo.db`（`KILO_DB` 可覆盖） |
+| Continue | session JSON | — | `~/.continue/sessions/**/*.json`（`CONTINUE_GLOBAL_DIR` 可覆盖） |
+| Aider | analytics JSONL（可选） | — | `AIDER_ANALYTICS_LOG` 或 `~/.aider/analytics.jsonl`（需启动时 `--analytics-log <file>`） |
+| Cursor | state.vscdb（bubble 表） | — | `%APPDATA%\Cursor\User\globalStorage\state.vscdb`（`CURSOR_STATE_DB` 可覆盖） |
+| Windsurf | state.vscdb（bubble 表） | — | `%APPDATA%\Windsurf\User\globalStorage\state.vscdb`（`WINDSURF_STATE_DB` 可覆盖） |
+| Trae / Trae CN | state.vscdb（memento） | — | `%APPDATA%\Trae*\User\{globalStorage,workspaceStorage}\state.vscdb` |
+| WorkBuddy | session JSONL | — | `~/.workbuddy/projects/**/*.jsonl`、`~/.workbuddy-ai/projects/**/*.jsonl`（含 subagents） |
+| 豆包（估算） | trajectory.jsonl | — | `%LOCALAPPDATA%\Doubao\User Data\<profile>\.doubao\agent_mode\workspace\.sessions\**\trajectory.jsonl` |
+| 百度搭子（DuMate） | opencode.db (SQLite) | — | `%APPDATA%\qianfan-desktop-app\qianfan_desk_xdg\<install-id>\data\opencode\opencode.db`（`DUMATE_HOME` 可覆盖） |
 
 > **权限说明**：Hermes（WSL）和 OpenClaw 的数据在 `/root/` 下（权限 700），WSL 默认用户 `claude` 无法通过 UNC 访问。采集器会在每次采集前通过 `wsl_copy_to_tmp()` 将文件复制到 `/tmp/`（chmod 644），然后读取副本。Windows 部署时用 `wsl.exe -u root -- cp` 执行复制；WSL 内测试时直接用 `shutil.copy2`。Claude Code 的数据在 `claude` 用户目录下，无权限问题。Hermes（Windows）的数据在 `%LOCALAPPDATA%` 下，当前用户直接可读。
 

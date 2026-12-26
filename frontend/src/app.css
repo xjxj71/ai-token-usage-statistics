@@ -61,6 +61,21 @@
     --agent-zcode: #F97316;
     --agent-codex: #94A3B8;
     --agent-qoder: #60A5FA;
+    --agent-qwen-code: #6366F1;
+    --agent-gemini-cli: #22D3EE;
+    --agent-github-copilot: #10B981;
+    --agent-cline: #F59E0B;
+    --agent-roo-code: #EF4444;
+    --agent-kilo-code: #8B5CF6;
+    --agent-continue: #EC4899;
+    --agent-aider: #3B82F6;
+    --agent-cursor: #818CF8;
+    --agent-windsurf: #0EA5E9;
+    --agent-trae: #14B8A6;
+    --agent-qoder-cn: #F97316;
+    --agent-workbuddy: #94A3B8;
+    --agent-doubao: #60A5FA;
+    --agent-dumate: #6366F1;
   }
 
   /* ── 曜石 Obsidian：石墨玻璃 + 青紫 ─────────────────────── */
@@ -116,6 +131,21 @@
     --agent-zcode: #fb923c;
     --agent-codex: #94a3b8;
     --agent-qoder: #60a5fa;
+    --agent-qwen-code: #22d3ee;
+    --agent-gemini-cli: #818cf8;
+    --agent-github-copilot: #34d399;
+    --agent-cline: #fbbf24;
+    --agent-roo-code: #f472b6;
+    --agent-kilo-code: #a78bfa;
+    --agent-continue: #60a5fa;
+    --agent-aider: #f97316;
+    --agent-cursor: #a5b4fc;
+    --agent-windsurf: #38bdf8;
+    --agent-trae: #2dd4bf;
+    --agent-qoder-cn: #fb923c;
+    --agent-workbuddy: #94a3b8;
+    --agent-doubao: #22d3ee;
+    --agent-dumate: #818cf8;
   }
 
   /* ── 晨雾 Daylight：浅色清爽 ────────────────────────────── */
@@ -171,6 +201,21 @@
     --agent-zcode: #ea580c;
     --agent-codex: #64748b;
     --agent-qoder: #2563eb;
+    --agent-qwen-code: #5b5bd6;
+    --agent-gemini-cli: #0ea5e9;
+    --agent-github-copilot: #10b981;
+    --agent-cline: #f59e0b;
+    --agent-roo-code: #ec4899;
+    --agent-kilo-code: #8b5cf6;
+    --agent-continue: #14b8a6;
+    --agent-aider: #f97316;
+    --agent-cursor: #818cf8;
+    --agent-windsurf: #7c3aed;
+    --agent-trae: #059669;
+    --agent-qoder-cn: #d97706;
+    --agent-workbuddy: #db2777;
+    --agent-doubao: #0284c7;
+    --agent-dumate: #0d9488;
   }
 
   /* ── 暖砂 Warm Sand：暖纸编辑风 + 莫兰迪 ────────────────── */
@@ -226,6 +271,21 @@
     --agent-zcode: #c2571b;
     --agent-codex: #8a8172;
     --agent-qoder: #5f7d95;
+    --agent-qwen-code: #c2571b;
+    --agent-gemini-cli: #5f7d95;
+    --agent-github-copilot: #7d8c6f;
+    --agent-cline: #b98a2f;
+    --agent-roo-code: #95618a;
+    --agent-kilo-code: #7f6a53;
+    --agent-continue: #5f7d4f;
+    --agent-aider: #a84a15;
+    --agent-cursor: #c9a24b;
+    --agent-windsurf: #8a8172;
+    --agent-trae: #c2571b;
+    --agent-qoder-cn: #5f7d95;
+    --agent-workbuddy: #7d8c6f;
+    --agent-doubao: #b98a2f;
+    --agent-dumate: #95618a;
   }
 
   /* ── 霓虹 Neon：赛博光效 ────────────────────────────────── */
@@ -281,6 +341,21 @@
     --agent-zcode: #ff9e00;
     --agent-codex: #8d99ae;
     --agent-qoder: #4cc9f0;
+    --agent-qwen-code: #00f0ff;
+    --agent-gemini-cli: #ff2e97;
+    --agent-github-copilot: #9d4edd;
+    --agent-cline: #a3ff12;
+    --agent-roo-code: #ffb700;
+    --agent-kilo-code: #4cc9f0;
+    --agent-continue: #c77dff;
+    --agent-aider: #00ffa3;
+    --agent-cursor: #ff9e00;
+    --agent-windsurf: #8d99ae;
+    --agent-trae: #00f0ff;
+    --agent-qoder-cn: #ff2e97;
+    --agent-workbuddy: #9d4edd;
+    --agent-doubao: #a3ff12;
+    --agent-dumate: #ffb700;
   }
 
   body {

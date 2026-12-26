@@ -399,8 +399,16 @@ class QoderCollector(BaseCollector):
     def name(self) -> str:
         return "qoder"
 
+    def _runs_dir(self) -> Path:
+        return _QODER_RUNS_DIR
+
+    def _projects_dir(self) -> Path:
+        return _QODER_PROJECTS_DIR
+
     async def collect(self) -> Sequence[TokenRecord]:
         state = self._load_state()
+        runs_dir = self._runs_dir()
+        projects_dir = self._projects_dir()
 
         log_positions = _validated_positions(state.get("log_positions"))
         transcript_positions = _validated_positions(state.get("transcript_positions"))
@@ -416,11 +424,11 @@ class QoderCollector(BaseCollector):
         records: list[TokenRecord] = []
         # Transcripts first: they feed the sessionId → cwd map the log
         # records are enriched from.
-        if _QODER_PROJECTS_DIR.exists():
+        if projects_dir.exists():
             transcript_records, transcript_positions, transcript_context, learned_cwd = (
                 await asyncio.to_thread(
                     scan_qoder_transcripts,
-                    projects_dir=_QODER_PROJECTS_DIR,
+                    projects_dir=projects_dir,
                     agent_name=self.name,
                     file_positions=transcript_positions,
                     file_context=transcript_context,
@@ -429,29 +437,29 @@ class QoderCollector(BaseCollector):
             records.extend(transcript_records)
             session_cwd.update(learned_cwd)
         else:
-            logger.debug("Qoder: projects dir not found at %s", _QODER_PROJECTS_DIR)
+            logger.debug("Qoder: projects dir not found at %s", projects_dir)
 
-        if _QODER_RUNS_DIR.exists():
+        if runs_dir.exists():
             log_records, log_positions = await asyncio.to_thread(
                 scan_qoder_logs,
-                runs_dir=_QODER_RUNS_DIR,
+                runs_dir=runs_dir,
                 agent_name=self.name,
                 file_positions=log_positions,
                 session_cwd=session_cwd,
             )
             records.extend(log_records)
         else:
-            logger.debug("Qoder: run logs dir not found at %s", _QODER_RUNS_DIR)
+            logger.debug("Qoder: run logs dir not found at %s", runs_dir)
 
         # Prune deleted-file state so it can't grow without bound.
         existing_logs = {
-            str(p.relative_to(_QODER_RUNS_DIR))
-            for p in _QODER_RUNS_DIR.rglob("qodercli.log")
-        } if _QODER_RUNS_DIR.exists() else set()
+            str(p.relative_to(runs_dir))
+            for p in runs_dir.rglob("qodercli.log")
+        } if runs_dir.exists() else set()
         existing_transcripts = {
-            str(p.relative_to(_QODER_PROJECTS_DIR))
-            for p in _QODER_PROJECTS_DIR.rglob("*.jsonl")
-        } if _QODER_PROJECTS_DIR.exists() else set()
+            str(p.relative_to(projects_dir))
+            for p in projects_dir.rglob("*.jsonl")
+        } if projects_dir.exists() else set()
 
         # Always persist watermarks even without new records: this preserves
         # truncation resets and prevents re-scanning already-consumed files.
