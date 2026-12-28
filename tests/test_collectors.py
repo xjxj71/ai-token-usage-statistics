@@ -1046,6 +1046,263 @@ class TestQoderCollector:
         ctx_key = next(iter(state["transcript_context"]))
         assert state["transcript_context"][ctx_key]["model"] == "kmodel-latest"
 
+    # ── Qoder 1.2.x transcripts: assistant message.usage ──
+
+    @staticmethod
+    def _transcript_assistant(
+        *,
+        uuid: str,
+        msg_id: str,
+        content: list,
+        usage: dict | None = None,
+        ts: str = "2026-12-28T08:58:17.207Z",
+        model: str = "auto",
+        cwd: str | None = None,
+        request_id: str | None = None,
+    ) -> dict:
+        message: dict = {
+            "id": msg_id,
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": content,
+        }
+        if usage is not None:
+            message["usage"] = usage
+        event = {
+            "type": "assistant",
+            "uuid": uuid,
+            "timestamp": ts,
+            "message": message,
+            "sessionId": TestQoderCollector.SESSION_ID,
+            "cwd": cwd if cwd is not None else TestQoderCollector.CWD,
+        }
+        if request_id is not None:
+            event["requestTokenAnchor"] = {"request": "a", "response": "b", "requestId": request_id}
+        return event
+
+    @staticmethod
+    def _transcript_exact_usage() -> dict:
+        return {
+            "input_tokens": 1000,
+            "output_tokens": 50,
+            "cache_read_input_tokens": 600,
+            "cache_creation_input_tokens": 100,
+            "credits": 0.2,
+            "billable": True,
+            "request_id": "req-exact",
+        }
+
+    @pytest.mark.asyncio
+    async def test_transcript_usage_exact_record(self, collector, tmp_path):
+        proj = tmp_path / "projects" / "demo"
+        proj.mkdir(parents=True)
+        f = proj / f"{self.SESSION_ID}.jsonl"
+        f.write_text(
+            self._transcript_runtime_config() + "\n"
+            + json.dumps(
+                self._transcript_assistant(
+                    uuid="u-exact",
+                    msg_id="msg-exact",
+                    content=[{"type": "text", "text": "done"}],
+                    usage=self._transcript_exact_usage(),
+                    model="auto",
+                    request_id="req-exact",
+                ),
+                ensure_ascii=False,
+            ) + "\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", tmp_path / "projects"),
+            patch.object(collector, "_load_state", return_value={}),
+            patch.object(collector, "_save_state"),
+        ):
+            records = await collector.collect()
+
+        assert len(records) == 1
+        r = records[0]
+        assert r.timestamp == "2026-12-28T08:58:17.207Z"
+        # message.model "auto" falls back to the runtime-config model
+        assert r.model == "kmodel-latest"
+        assert r.session_id == self.SESSION_ID
+        assert r.project == "demo-project"
+        # cache-inclusive input split: 1000 - 600 - 100
+        assert (r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens) == (
+            300, 50, 600, 100,
+        )
+        raw = json.loads(r.raw_data)
+        assert raw["source"] == "transcript-usage"
+        assert raw["request_id"] == "req-exact"
+        assert raw["credits"] == 0.2
+        assert "estimated" not in raw
+
+    @pytest.mark.asyncio
+    async def test_transcript_usage_hidden_tokens_estimated(self, collector, tmp_path):
+        proj = tmp_path / "projects" / "demo"
+        proj.mkdir(parents=True)
+        f = proj / f"{self.SESSION_ID}.jsonl"
+        hidden_usage = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "context_usage_ratio": 0.16,
+            "credits": 0.57,
+            "billable": True,
+            "request_id": "req-hidden",
+        }
+        # Same message id: thinking fragment (no usage) + final fragment (usage).
+        # The duplicate usage event for the same request must be ignored.
+        lines = [
+            self._transcript_runtime_config(),
+            json.dumps(self._transcript_assistant(
+                uuid="u-1", msg_id="msg-hidden",
+                content=[{"type": "thinking", "thinking": "推理过程" * 10}],
+                model="xmodel",
+            ), ensure_ascii=False),
+            json.dumps(self._transcript_assistant(
+                uuid="u-2", msg_id="msg-hidden",
+                content=[{"type": "text", "text": "the final answer"}],
+                usage=hidden_usage, model="xmodel", request_id="req-hidden",
+            ), ensure_ascii=False),
+            json.dumps(self._transcript_assistant(
+                uuid="u-3", msg_id="msg-hidden",
+                content=[{"type": "text", "text": "duplicate"}],
+                usage=hidden_usage, model="xmodel", request_id="req-hidden",
+            ), ensure_ascii=False),
+        ]
+        f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", tmp_path / "projects"),
+            patch.object(collector, "_load_state", return_value={}),
+            patch.object(collector, "_save_state"),
+        ):
+            records = await collector.collect()
+
+        assert len(records) == 1
+        r = records[0]
+        assert r.model == "xmodel"
+        # context_usage_ratio × 200000
+        assert r.input_tokens == 32000
+        assert r.cache_read_tokens == 0
+        assert r.cache_write_tokens == 0
+        # output estimated from both fragments' content (CJK + ASCII)
+        assert r.output_tokens > 20
+        raw = json.loads(r.raw_data)
+        assert raw["estimated"] is True
+        assert raw["context_usage_ratio"] == 0.16
+        assert raw["context_window"] == 200000
+        assert raw["credits"] == 0.57
+        assert raw["source"] == "transcript-usage"
+
+    @pytest.mark.asyncio
+    async def test_transcript_usage_duplicate_request_deduped(self, collector, tmp_path):
+        proj = tmp_path / "projects" / "demo"
+        proj.mkdir(parents=True)
+        f = proj / f"{self.SESSION_ID}.jsonl"
+        event = self._transcript_assistant(
+            uuid="u-exact", msg_id="msg-exact",
+            content=[{"type": "text", "text": "done"}],
+            usage=self._transcript_exact_usage(), request_id="req-exact",
+        )
+        f.write_text(json.dumps(event) + "\n" + json.dumps(event) + "\n", encoding="utf-8")
+
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", tmp_path / "projects"),
+            patch.object(collector, "_load_state", return_value={}),
+            patch.object(collector, "_save_state"),
+        ):
+            records = await collector.collect()
+
+        assert len(records) == 1
+
+    @pytest.mark.asyncio
+    async def test_state_version_rewinds_transcript_watermarks(self, collector, tmp_path):
+        proj = tmp_path / "projects" / "demo"
+        proj.mkdir(parents=True)
+        f = proj / f"{self.SESSION_ID}.jsonl"
+        f.write_text(
+            json.dumps(self._transcript_assistant(
+                uuid="u-exact", msg_id="msg-exact",
+                content=[{"type": "text", "text": "done"}],
+                usage=self._transcript_exact_usage(), request_id="req-exact",
+            )) + "\n",
+            encoding="utf-8",
+        )
+        rel = str(f.relative_to(tmp_path / "projects"))
+        old_state = {
+            "transcript_positions": {rel: f.stat().st_size},
+            "transcript_context": {rel: {"model": "stale"}},
+        }
+
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", tmp_path / "projects"),
+            patch.object(collector, "_load_state", return_value=old_state),
+            patch.object(collector, "_save_state") as save_state,
+        ):
+            records = await collector.collect()
+
+        assert len(records) == 1  # watermark was rewound once for the new parser
+        saved = save_state.call_args[0][0]
+        assert saved["version"] == 2
+        assert saved["transcript_positions"][rel] == f.stat().st_size
+
+    @pytest.mark.asyncio
+    async def test_state_version_v2_skips_consumed_transcript(self, collector, tmp_path):
+        proj = tmp_path / "projects" / "demo"
+        proj.mkdir(parents=True)
+        f = proj / f"{self.SESSION_ID}.jsonl"
+        f.write_text(
+            json.dumps(self._transcript_assistant(
+                uuid="u-exact", msg_id="msg-exact",
+                content=[{"type": "text", "text": "done"}],
+                usage=self._transcript_exact_usage(), request_id="req-exact",
+            )) + "\n",
+            encoding="utf-8",
+        )
+        rel = str(f.relative_to(tmp_path / "projects"))
+        state = {
+            "version": 2,
+            "transcript_positions": {rel: f.stat().st_size},
+            "transcript_context": {rel: {"model": "kmodel-latest"}},
+        }
+
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", tmp_path / "projects"),
+            patch.object(collector, "_load_state", return_value=state),
+            patch.object(collector, "_save_state"),
+        ):
+            records = await collector.collect()
+
+        assert records == []
+
+    @pytest.mark.unit
+    def test_last_activity_hint_from_tracked_files(self, collector, tmp_path):
+        projects = tmp_path / "projects"
+        projects.mkdir()
+        f = projects / "demo.jsonl"
+        f.write_text("{}\n", encoding="utf-8")
+        rel = str(f.relative_to(projects))
+        with (
+            patch("backend.collectors.qoder._QODER_RUNS_DIR", tmp_path / "missing-runs"),
+            patch("backend.collectors.qoder._QODER_PROJECTS_DIR", projects),
+            patch.object(collector, "_load_state", return_value={
+                "version": 2,
+                "transcript_positions": {rel: 3},
+                "log_positions": {},
+            }),
+        ):
+            hint = collector.last_activity_hint()
+        assert hint == pytest.approx(f.stat().st_mtime)
+
 
 class TestSqliteSnapshotCleanup:
     """F1：copy_sqlite_with_wal 失败路径不得泄漏 temp 文件。

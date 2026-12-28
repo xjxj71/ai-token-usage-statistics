@@ -146,8 +146,8 @@ npm run build      # 生产构建（由 FastAPI 托管）
 | OpenCode | opencode.db (SQLite) | — | `~/.local/share/opencode/opencode.db`（Windows 本地，直接读取） |
 | ZCode | db.sqlite (SQLite) | — | `~/.zcode/cli/db/db.sqlite`（Windows 本地，快照后读取） |
 | Codex | session JSONL | — | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`（Windows 本地，直接读取） |
-| Qoder（国际版） | qodercli.log + 会话 JSONL | — | `~/.qoder/logs/runs/*/qodercli.log`、`~/.qoder/projects/**/*.jsonl`（Windows 本地，直接读取） |
-| Qoder（国内版） | qodercli.log + 会话 JSONL | — | `~/.qoder-cn/logs/runs/*/qodercli.log`、`~/.qoder-cn/projects/**/*.jsonl`（`QODERCN_CONFIG_DIR` 可覆盖） |
+| Qoder（国际版） | 会话 JSONL + qodercli.log（旧版兼容） | — | `~/.qoder/projects/**/*.jsonl`、`~/.qoder/logs/runs/*/qodercli.log`（Windows 本地，直接读取） |
+| Qoder（国内版） | 会话 JSONL + qodercli.log（旧版兼容） | — | `~/.qoder-cn/projects/**/*.jsonl`、`~/.qoder-cn/logs/runs/*/qodercli.log`（`QODERCN_CONFIG_DIR` 可覆盖） |
 | Qwen Code | session JSONL | — | `~/.qwen/projects/**/chats/*.jsonl` |
 | Gemini CLI | session JSONL / legacy JSON | — | `~/.gemini/tmp/**/chats/**/*.jsonl`（`GEMINI_CLI_HOME` 可覆盖） |
 | GitHub Copilot CLI | session events JSONL | — | `~/.copilot/session-state/*/events.jsonl`（`COPILOT_HOME` 可覆盖） |
@@ -175,7 +175,7 @@ npm run build      # 生产构建（由 FastAPI 托管）
 - **OpenCode**：无需配置。采集器读取 `~/.local/share/opencode/opencode.db` SQLite 数据库，数据格式与 MimoCode 相同（MiMoCode 是 OpenCode 的 fork）。
 - **ZCode**：无需配置。采集器读取 `~/.zcode/cli/db/db.sqlite` 的 `model_usage` 表（每次模型请求一行，token 字段完整）。数据库为 WAL 模式且被 ZCode 持续写入，采集时会先复制主库 + WAL 副本再查询；进行中的请求在完成后自动补收。
 - **Codex**：无需配置。采集器扫描 `~/.codex/sessions/` 下按日期分目录的 rollout JSONL，读取每次响应的 `token_usage_record`（旧版 CLI 兜底解析 `token_count` 事件）。Codex 的 `cached_input_tokens` 计在 `input_tokens` 内（OpenAI 口径），入库时拆分为未缓存输入 + 缓存读取；`reasoning_output_tokens` 记入思考 Token。
-- **Qoder（国际版）**：无需配置。采集器读取 `~/.qoder/`（国际版数据根目录；国内版在 `~/.qoder-cn`，暂不支持）下两类本地文件：① 运行日志 `logs/runs/*/qodercli.log` 中 `[permission-check]` 工具权限检查的上下文转储——其中的 assistant 消息携带每次模型请求的 `message.usage`（按消息 uuid 去重）；② 会话转录 `projects/**/*.jsonl` 中压缩（compact）事件的 `compactUsage`，并从转录建立会话→工作目录映射用于项目归属。Qoder 的 `input_tokens` 为含缓存的提示词总量（OpenAI 口径），入库时拆分为未缓存输入 + 缓存读取 + 缓存写入。已知盲区：转录落盘时会剥离 `message.usage`，`turn.finished` 事件的 token 字段在当前版本恒为 0（未计入，避免与逐请求记录重复）；纯对话无工具调用的请求若未触发权限检查则本地无明文用量可采。
+- **Qoder（国际版 / 国内版）**：无需配置。采集器读取 `~/.qoder/`（国内版 `~/.qoder-cn/`）下的本地文件：① 会话转录 `projects/**/*.jsonl` —— Qoder 1.2.x 每次模型响应的 assistant 事件带 `message.usage`；1.2.6+ 默认把 token 字段清零，仅保留 `context_usage_ratio`（= 提示词总量 / 上下文窗口）与 `credits`，此时采集器按 `context_usage_ratio × 200000` 还原含缓存的输入 token 并按响应内容估算输出（`raw_data.estimated=true`）；设置环境变量 `QODER_EXPOSE_TOKEN_USAGE=1` 后 Qoder 会输出真实 token 字段，采集器自动使用精确的输入 / 输出 / 缓存拆分（Windows 可在用户变量中设置后重启 Qoder；脚本调用 `qodercli` 时在调用环境带上该变量）。压缩（compact）事件的 `compactUsage` 仍按真实用量计入；转录同时提供会话→工作目录映射用于项目归属。② 旧版运行日志 `logs/runs/*/qodercli.log` 的 `[permission-check]` 上下文转储（旧格式兼容读取）。Qoder 的 `input_tokens` 为含缓存的提示词总量（OpenAI 口径），精确模式下拆分为未缓存输入 + 缓存读取 + 缓存写入。已知盲区：`turn.finished` 事件的 token 字段在当前版本恒为 0（未计入，避免与逐请求记录重复）；估算模式无缓存拆分、输出为近似值；fork 辅助 agent（`Forked agent [...] finished`）不计入。
 
 详见 [Agent 配置指南](docs/agent-setup-guide.md)。
 
