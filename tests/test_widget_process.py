@@ -889,3 +889,23 @@ def test_before_show_calls_apply_region_callback(monkeypatch):
         apply_region=lambda n: seen.append(n.Opacity),
     )()
     assert seen == [0.8]
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.windll 仅 Windows（CI ubuntu）")
+def test_apply_dwm_borderless_sets_color_none(monkeypatch):
+    import ctypes
+
+    calls = []
+
+    def set_attr(hwnd, attr, ptr, size):
+        val = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint)).contents.value
+        calls.append((hwnd, attr, val, size))
+        return 0
+
+    fake = SimpleNamespace(dwmapi=SimpleNamespace(DwmSetWindowAttribute=set_attr))
+    monkeypatch.setattr(wp.ctypes, "windll", fake)
+    wp._apply_dwm_borderless(12345)
+    assert calls == [(12345, 34, 0xFFFFFFFE, 4)]
+    wp._apply_dwm_borderless(0)  # hwnd 缺失直接返回
+    assert len(calls) == 1

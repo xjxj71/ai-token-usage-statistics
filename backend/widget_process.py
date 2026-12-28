@@ -257,6 +257,50 @@ def _apply_taskbar_style(native) -> None:
         u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x20 | 0x10)
 
 
+def _apply_dwm_borderless(hwnd: int) -> None:
+    """Remove the Win11 DWM 1px window border (light arcs at rounded corners).
+
+    Win11 draws its default window border along the DWM-rounded corners even
+    for frameless/region-clipped windows.  With the system in light mode and
+    our app on a dark theme, that border shows as light pixels at the four
+    capsule corners.  ``DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`` (0xFFFFFFFE)
+    removes it for both dark and light app themes; older Windows versions
+    return an error here and simply keep their default (no such border).
+    """
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        from ctypes import wintypes
+
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = (
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        )
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+        value = ctypes.c_uint(0xFFFFFFFE)  # DWMWA_COLOR_NONE
+        dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(value), 4)
+    except Exception:
+        logger.debug("DwmSetWindowAttribute border color failed", exc_info=True)
+
+
+def _apply_dwm_borderless_async(window) -> None:
+    """shown handler (worker thread): re-apply borderless attr on GUI thread."""
+    try:
+        native = getattr(window, "native", None)
+        if native is None:
+            return
+
+        def apply():
+            try:
+                _apply_dwm_borderless(int(native.Handle.ToInt32()))
+            except Exception:
+                logger.debug("DWM borderless apply failed", exc_info=True)
+
+        native.BeginInvoke(_action(apply))
+    except Exception:
+        logger.debug("DWM borderless marshal failed", exc_info=True)
+
+
 # ── Win32 monitor / window / cursor helpers ─────────────────────
 
 
@@ -1294,6 +1338,7 @@ def run_widget() -> int:
             try:
                 hwnd = int(native.Handle.ToInt32())
                 controller.bind_hwnd(hwnd)
+                _apply_dwm_borderless(hwnd)
                 if initial["docked"]:
                     scale = float(getattr(native, "_scale", 1.0) or 1.0)
                     controller.set_scale(scale)
@@ -1313,6 +1358,7 @@ def run_widget() -> int:
             window, float(resp.get("opacity", 1.0)), apply_region=bind_initial
         )
         window.events.shown += lambda *args: _restore_size(window, int(rect["w"]), int(rect["h"]))
+        window.events.shown += _apply_dwm_borderless_async
         webview.start()
         return 0
     except Exception as e:
