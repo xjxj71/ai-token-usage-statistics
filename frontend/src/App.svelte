@@ -91,7 +91,10 @@
   );
 
   // 与小组件共享的 widget 设置（概览状态卡勾选 agents 写同一份）
-  let widgetSettings = $state<WidgetSettings>({ cards: [], agents: [], on_top: true, bounds: null, opacity: 1 });
+  let widgetSettings = $state<WidgetSettings>({
+    cards: [], agents: [], on_top: true, bounds: null, opacity: 1,
+    auto_dock: true, dock: null, hotkey: "Ctrl+Alt+W",
+  });
   // agents=[] 语义为默认（有数据的全部 agent），与 Widget.svelte 一致
   const monitoredAgents = $derived(widgetSettings.agents.length ? widgetSettings.agents : agents);
   const allAgentIds = $derived(agentStatuses.length ? agentStatuses.map((s) => s.agent) : agents);

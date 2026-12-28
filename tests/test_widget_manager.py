@@ -116,3 +116,36 @@ def test_start_widget_popen_failure(monkeypatch):
     monkeypatch.setattr(paths, "is_frozen", lambda: True)
     widget_manager.start_widget()  # 不得抛 OSError
     assert widget_manager.widget_running() is False
+
+
+@pytest.mark.unit
+def test_toggle_visibility_starts_widget_when_not_running(monkeypatch):
+    started = []
+    monkeypatch.setattr(widget_manager, "_proc", None)
+    monkeypatch.setattr(widget_manager, "start_widget", lambda: started.append(1))
+    assert widget_manager.toggle_widget_visibility() is True
+    assert started == [1]
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 window visibility")
+def test_toggle_visibility_hides_and_shows_running_window(monkeypatch):
+    monkeypatch.setattr(widget_manager.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(paths, "is_frozen", lambda: True)
+    widget_manager.start_widget()
+    pid = widget_manager._proc.pid
+    state = {"visible": True, "shown": []}
+    monkeypatch.setattr(widget_manager, "_find_widget_hwnd", lambda p: 777 if p == pid else None)
+    monkeypatch.setattr(widget_manager, "_window_visible", lambda h: state["visible"])
+    def fake_show(h, visible):
+        state["shown"].append((h, visible))
+        state["visible"] = visible
+    monkeypatch.setattr(widget_manager, "_show_window", fake_show)
+
+    assert widget_manager.widget_visible() is True
+    assert widget_manager.toggle_widget_visibility() is False  # 隐藏
+    assert state["shown"] == [(777, False)] and state["visible"] is False
+    assert widget_manager.widget_visible() is False
+    assert widget_manager.toggle_widget_visibility() is True   # 再次显示
+    assert state["shown"][-1] == (777, True) and state["visible"] is True
+    widget_manager.stop_widget()

@@ -124,8 +124,8 @@ def test_default_xy(monkeypatch):
 
     fake = SimpleNamespace(user32=SimpleNamespace(SystemParametersInfoW=fake_spi))
     monkeypatch.setattr(wp.ctypes, "windll", fake)
-    # 工作区右下角，16px 边距
-    assert wp._default_xy(320, 480) == (1920 - 320 - 16, 1040 - 480 - 16)
+    # 工作区右下角，默认 32px 边距（避免首次拖动就落进 24px 贴边阈值）
+    assert wp._default_xy(320, 480) == (1920 - 320 - 32, 1040 - 480 - 32)
 
 
 class WinFormsLikeWindow:
@@ -618,3 +618,274 @@ def test_fit_height_swallows_gui_callback_exception():
     api = _fit_api(native)
     api.fit_height(300)  # GUI 回调异常被内层兜底，不穿透到消息循环
     assert len(native.calls) == 1
+
+
+# ── Edge-docked three-state widget (v0.2.11) ───────────────────────
+
+
+def test_compute_dock_layout_right_top_anchor():
+    work = {"x": 0, "y": 0, "w": 1920, "h": 1040}
+    layout = wp.compute_dock_layout("right", work, "D", 0.0, 320, 280, 520)
+    assert layout["anchor"] == "top"
+    assert layout["full_w"] == 320
+    assert layout["preview_w"] == 224
+    assert layout["stage_h"] == 520
+    assert layout["rects"]["full"] == {"x": 1600, "y": 0, "w": 320, "h": 520}
+    assert layout["rects"]["preview"] == {"x": 1696, "y": 0, "w": 224, "h": 280}
+    assert layout["rects"]["collapsed"] == {"x": 1868, "y": 0, "w": 52, "h": 160}
+
+
+def test_compute_dock_layout_left_bottom_anchor_when_no_room_below():
+    work = {"x": 0, "y": 0, "w": 1920, "h": 1040}
+    layout = wp.compute_dock_layout("left", work, "D", 1.0, 320, 280, 520)
+    assert layout["anchor"] == "bottom"
+    assert layout["rects"]["collapsed"] == {"x": 0, "y": 880, "w": 52, "h": 160}
+    assert layout["rects"]["preview"]["y"] == 760
+    assert layout["rects"]["full"] == {"x": 0, "y": 520, "w": 320, "h": 520}
+    # 所有状态共享左下角
+    for key in ("collapsed", "preview", "full"):
+        r = layout["rects"][key]
+        assert r["x"] == 0
+        assert r["y"] + r["h"] == 1040
+
+
+def test_compute_dock_layout_clamps_height_when_neither_side_fits():
+    work = {"x": 0, "y": 0, "w": 1920, "h": 600}
+    layout = wp.compute_dock_layout("right", work, "D", 0.5, 320, 280, 520)
+    assert layout["anchor"] == "top"
+    assert layout["stage_h"] == 380  # 剩余空间不足，压缩到工作区下沿
+    assert layout["rects"]["full"]["y"] == 220
+    assert layout["rects"]["full"]["h"] == 380
+    assert layout["rects"]["full"]["y"] + layout["rects"]["full"]["h"] == 600
+    assert layout["rects"]["collapsed"]["y"] == 220
+
+
+def test_compute_dock_layout_top_edge():
+    work = {"x": 0, "y": 0, "w": 1920, "h": 1040}
+    layout = wp.compute_dock_layout("top", work, "D", 0.5, 320, 280, 520)
+    assert layout["anchor"] == "top"
+    assert layout["preview_w"] == 300
+    # (1920-320)*0.5 = 800
+    assert layout["rects"]["collapsed"] == {"x": 800, "y": 0, "w": 168, "h": 44}
+    assert layout["rects"]["preview"] == {"x": 800, "y": 0, "w": 300, "h": 280}
+    assert layout["rects"]["full"] == {"x": 800, "y": 0, "w": 320, "h": 520}
+
+
+def test_compute_dock_layout_clamps_full_width_and_offset():
+    work = {"x": -1920, "y": 0, "w": 1920, "h": 1040}
+    layout = wp.compute_dock_layout("left", work, "D", 99.0, 999, 50, 50)
+    assert layout["full_w"] == 480
+    assert layout["offset"] == 1.0
+    assert layout["rects"]["full"]["h"] >= 240
+    assert layout["rects"]["preview"]["h"] >= 120
+    assert wp.compute_dock_layout("right", work, "D", -5.0, 100, 280, 500)["full_w"] == 280
+
+
+def test_initial_window_state_docked_and_floating(monkeypatch):
+    monkeypatch.setattr(
+        wp, "_monitor_logical_for",
+        lambda hwnd=None, preferred_device=None: {
+            "device": preferred_device or "D", "x": 0, "y": 0, "w": 1920, "h": 1040, "scale": 1.0,
+        },
+    )
+    docked = wp._initial_window_state({
+        "bounds": {"x": 0, "y": 0, "width": 360, "height": 480},
+        "dock": {"edge": "right", "monitor": "D", "offset": 0.0},
+    })
+    assert docked["docked"] is True
+    assert docked["boot"] == {"dock": "right", "mode": "collapsed", "w": 360}
+    assert docked["rect"] == {"x": 1868, "y": 0, "w": 52, "h": 160}
+
+    monkeypatch.setattr(wp, "_default_xy", lambda w, h, margin=32: (1000, 500))
+    floating = wp._initial_window_state({"bounds": None, "dock": None})
+    assert floating["docked"] is False
+    assert floating["boot"] == {"mode": "full", "w": 320}
+    assert floating["rect"] == {"x": 1000, "y": 500, "w": 320, "h": 480}
+
+    # 损坏的 dock → 回退浮动
+    bad = wp._initial_window_state({"bounds": {"x": 10, "y": 20, "width": 320, "height": 480}, "dock": {"edge": "bottom"}})
+    assert bad["docked"] is False
+
+
+def _controller_env(monkeypatch, settings=None, rect=None, cursor=(10, 10)):
+    native = FakeNative()
+    window = SimpleNamespace(native=native)
+    controller = wp._DockController(window, "http://127.0.0.1:8002", settings or {})
+    controller.bind_hwnd(1)
+    state = {"rect": dict(rect or {"x": 100, "y": 100, "w": 320, "h": 480}), "cursor": cursor}
+    calls = {"rects": [], "regions": [], "puts": []}
+    anim = []
+
+    def fake_monitor(hwnd=None, preferred_device=None):
+        return {"device": preferred_device or "D", "x": 0, "y": 0, "w": 1920, "h": 1040, "scale": 1.0}
+
+    def fake_anim(target, scale, mode, duration_ms=wp.ANIM_MS, on_done=None):
+        anim.append((dict(target), scale, mode))
+        if on_done:
+            on_done()
+
+    monkeypatch.setattr(wp, "_monitor_logical_for", fake_monitor)
+    monkeypatch.setattr(wp, "_get_window_rect_physical", lambda hwnd: dict(state["rect"]))
+    monkeypatch.setattr(wp, "_cursor_pos", lambda: state["cursor"])
+    monkeypatch.setattr(wp, "_set_window_rect", lambda hwnd, r, flags=0: calls["rects"].append(dict(r)) or True)
+    monkeypatch.setattr(wp, "_apply_window_region", lambda *a, **k: calls["regions"].append(a))
+    monkeypatch.setattr(wp, "_put_settings", lambda base, payload: calls["puts"].append(payload) or {})
+    monkeypatch.setattr(controller, "_persist_async", lambda payload: calls["puts"].append(payload))
+    monkeypatch.setattr(controller, "_animate_to", fake_anim)
+    return controller, calls, anim, state
+
+
+def test_controller_set_mode_three_state_and_cursor_guard(monkeypatch):
+    settings = {
+        "auto_dock": True,
+        "bounds": {"x": 0, "y": 0, "width": 320, "height": 480},
+        "dock": {"edge": "right", "monitor": "D", "offset": 0.5},
+    }
+    controller, _calls, anim, state = _controller_env(monkeypatch, settings, cursor=(200, 200))
+    assert controller.mode == "collapsed"
+
+    res = controller.set_mode("preview")
+    assert res["ok"] is True and res["mode"] == "preview"
+    assert anim[-1][2] == "preview"
+    assert anim[-1][0]["w"] == 224 and anim[-1][0]["x"] == 1920 - 224
+
+    # 光标在窗口内（模拟 pointerleave 误触发）→ 拒绝收起
+    res = controller.set_mode("collapsed")
+    assert res["ok"] is False and res["reason"] == "cursor_inside"
+    assert controller.mode == "preview"
+
+    # 展开到完整面板
+    res = controller.set_mode("full")
+    assert res["ok"] is True and res["mode"] == "full"
+    assert anim[-1][0]["w"] == 320
+    assert anim[-1][0]["x"] == 1600
+
+    # 光标仍在窗口内 → 拒绝收起
+    res = controller.set_mode("collapsed")
+    assert res["ok"] is False and controller.mode == "full"
+    # 光标移出 → 允许收起
+    state["cursor"] = (1900, 1000)
+    res = controller.set_mode("collapsed")
+    assert res["ok"] is True and controller.mode == "collapsed"
+    assert anim[-1][0]["w"] == 52
+
+
+def test_controller_sync_metrics_updates_layout(monkeypatch):
+    settings = {
+        "auto_dock": True, "bounds": None,
+        "dock": {"edge": "left", "monitor": "D", "offset": 0.5},
+    }
+    controller, _calls, anim, _state = _controller_env(monkeypatch, settings)
+    layout = controller.sync_metrics(260, 520)
+    assert layout["docked"] is True
+    assert layout["stage_h"] == 520
+    assert layout["full_w"] == 320
+    assert layout["preview_w"] == 224
+    assert layout["edge"] == "left"
+    assert controller.mode == "collapsed"
+    assert anim == []  # 收起态只存指标，不动窗口
+
+
+def test_controller_end_drag_docks_near_edge_and_persists(monkeypatch):
+    # 浮动窗口右下角距右边缘 8px → 吸附贴右
+    controller, calls, anim, _state = _controller_env(
+        monkeypatch, {"auto_dock": True, "bounds": {"x": 100, "y": 100, "width": 320, "height": 480}},
+        rect={"x": 1592, "y": 100, "w": 320, "h": 480},
+    )
+    res = controller.end_drag()
+    assert res["ok"] is True and res["docked"] is True
+    assert res["edge"] == "right" and controller.mode == "collapsed"
+    assert controller.dock is not None and controller.dock["edge"] == "right"
+    assert controller.dock["offset"] == pytest.approx(100 / (1040 - 160), abs=1e-4)
+    assert calls["puts"] == [{"dock": dict(controller.dock)}]
+    assert anim[-1][0]["w"] == 52
+
+
+def test_controller_end_drag_undocks_and_saves_bounds(monkeypatch):
+    settings = {
+        "auto_dock": True,
+        "bounds": {"x": 100, "y": 100, "width": 320, "height": 480},
+        "dock": {"edge": "right", "monitor": "D", "offset": 0.5},
+    }
+    controller, calls, anim, _state = _controller_env(
+        monkeypatch, settings, rect={"x": 200, "y": 300, "w": 224, "h": 280},
+    )
+    res = controller.end_drag()
+    assert res["ok"] is True and res["docked"] is False
+    assert res["mode"] == "full" and controller.mode == "full"
+    assert controller.dock is None
+    assert {"dock": None} in calls["puts"]
+    assert anim[-1][2] == "full"
+    assert anim[-1][0]["w"] == 320 and anim[-1][0]["h"] == 480
+
+
+def test_controller_auto_dock_off_never_docks(monkeypatch):
+    controller, calls, _anim, _state = _controller_env(
+        monkeypatch, {"auto_dock": False},
+        rect={"x": 1592, "y": 100, "w": 320, "h": 480},
+    )
+    res = controller.end_drag()
+    assert res["docked"] is False and controller.dock is None
+    assert calls["puts"] == []
+
+
+def test_controller_undock_and_save_on_closing(monkeypatch):
+    settings = {
+        "auto_dock": True, "bounds": {"x": 0, "y": 0, "width": 320, "height": 480},
+        "dock": {"edge": "top", "monitor": "D", "offset": 0.2},
+    }
+    controller, calls, anim, _state = _controller_env(monkeypatch, settings, rect={"x": 384, "y": 0, "w": 52, "h": 160})
+    res = controller.undock()
+    assert res["docked"] is False and controller.dock is None
+    assert anim[-1][2] == "full" and anim[-1][0]["w"] == 320
+    assert {"dock": None} in calls["puts"]
+
+    sync_puts = []
+    monkeypatch.setattr(
+        wp, "_http_json",
+        lambda url, method="GET", payload=None: sync_puts.append(payload) or {},
+    )
+    controller, _calls2, _anim2, _state2 = _controller_env(monkeypatch, settings)
+    controller.save_on_closing()
+    assert sync_puts == [{"dock": controller.dock}]
+
+
+@pytest.mark.unit
+def test_bounds_saver_should_save_gate(monkeypatch):
+    calls = []
+    monkeypatch.setattr(wp, "_put_settings", lambda base, payload: calls.append(payload) or {})
+    allow = {"v": False}
+    saver = wp._BoundsSaver(
+        SimpleNamespace(x=1, y=2, width=3, height=4), "http://x",
+        should_save=lambda: allow["v"],
+    )
+    saver.schedule()
+    saver.flush()
+    assert calls == []
+    allow["v"] = True
+    saver.flush()
+    assert calls == [{"bounds": {"x": 1, "y": 2, "width": 3, "height": 4}}]
+
+
+@pytest.mark.unit
+def test_fit_height_ignored_while_docked(monkeypatch):
+    pos_calls = []
+    monkeypatch.setattr(wp.ctypes, "windll", _fit_windll(pos_calls))
+    native = FitFakeNative()
+    api = _fit_api(native)
+    api.controller = SimpleNamespace(is_docked=lambda: True)
+    api.fit_height(300)
+    assert native.calls == []
+    assert pos_calls == []
+
+
+@pytest.mark.unit
+def test_before_show_calls_apply_region_callback(monkeypatch):
+    monkeypatch.setattr(wp, "_apply_taskbar_style", lambda n: None)
+    seen = []
+    native = SimpleNamespace(Opacity=1.0)
+    wp._before_show_setup(
+        SimpleNamespace(native=native), 0.8,
+        apply_region=lambda n: seen.append(n.Opacity),
+    )()
+    assert seen == [0.8]

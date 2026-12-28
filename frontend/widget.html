@@ -11,6 +11,17 @@
         if (t && ["classic", "obsidian", "daylight", "amber", "neon"].indexOf(t) >= 0)
           document.documentElement.dataset.theme = t;
       } catch (e) {}
+      // 首帧形态：Python 启动参数 ?dock=left|right|top&mode=collapsed|preview|full
+      try {
+        var q = new URLSearchParams(location.search);
+        var d = q.get("dock");
+        if (d && ["left", "right", "top"].indexOf(d) >= 0) {
+          document.documentElement.dataset.bootDock = d;
+          document.documentElement.dataset.bootMode = q.get("mode") || "collapsed";
+        } else {
+          document.documentElement.dataset.bootMode = "full";
+        }
+      } catch (e) {}
     </script>
   </head>
   <body>

@@ -336,27 +336,25 @@ def show_tray(base_url: str) -> None:
         webbrowser.open(state["url"])
 
     def on_exit(icon, _item):
-        from backend import widget_manager
+        from backend import hotkey, widget_manager
 
+        hotkey.stop_hotkey_manager()
         widget_manager.stop_widget()
         request_shutdown()
         clear_instance_state()
         icon.stop()
 
-    from backend import widget_manager
+    from backend import hotkey, widget_manager
 
     def on_toggle_widget(icon, _item):
-        if widget_manager.widget_running():
-            widget_manager.stop_widget()
-        else:
-            widget_manager.start_widget()
+        widget_manager.toggle_widget_visibility()
         icon.update_menu()
 
     items = [MenuItem("打开面板", on_open, default=True)]
     if sys.platform == "win32":
         items.append(MenuItem(
             "显示小组件", on_toggle_widget,
-            checked=lambda item: widget_manager.widget_running(),
+            checked=lambda item: widget_manager.widget_visible(),
         ))
     items.append(MenuItem("退出", on_exit))
     menu = Menu(*items)
@@ -368,12 +366,29 @@ def show_tray(base_url: str) -> None:
     )
     widget_manager.set_change_callback(icon.update_menu)
     threading.Thread(target=widget_manager.watch_widget, daemon=True).start()
+
+    def on_hotkey():
+        widget_manager.toggle_widget_visibility()
+        try:
+            icon.update_menu()
+        except Exception:
+            logger.debug("tray menu refresh failed", exc_info=True)
+
+    if sys.platform == "win32":
+        from backend.maintenance import get_app_settings
+
+        initial_hotkey = get_app_settings()["widget"].get("hotkey")
+        ok, err = hotkey.start_hotkey_manager(on_hotkey, initial_hotkey)
+        if not ok:
+            logger.warning("widget hotkey unavailable: %s", err)
     try:
         icon.run()
     except Exception:
         logger.exception("tray icon failed")
         request_shutdown()
         clear_instance_state()
+    finally:
+        hotkey.stop_hotkey_manager()
 
 
 def _notify(title: str, message: str) -> None:
@@ -455,8 +470,9 @@ def main() -> int:
     try:
         show_tray(base_url)
     finally:
-        from backend import widget_manager
+        from backend import hotkey, widget_manager
 
+        hotkey.stop_hotkey_manager()
         widget_manager.stop_widget()
         request_shutdown()
         clear_instance_state()

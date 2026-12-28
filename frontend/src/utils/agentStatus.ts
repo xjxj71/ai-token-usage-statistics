@@ -2,14 +2,15 @@
 // 普通 .ts、无 runes：可在 node --experimental-strip-types 下直接单元断言。
 import type { AgentStatusItem } from "../api/client";
 
-/** 时长阶梯（均 floor，负值 clamp 0）：<60s→X秒；<60min→X分钟；否则→X小时。 */
+/** 时长阶梯（均 floor，负值 clamp 0）：<60s→X秒；<60min→X分钟；否则→X小时Y分钟。 */
 export function formatDuration(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
   if (s < 60) return `${s}秒`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}分钟`;
   const h = Math.floor(m / 60);
-  return `${h}小时`;
+  const rem = m % 60;
+  return `${h}小时${rem}分钟`;
 }
 
 /** ISO8601 → epoch ms；null/无效（Date.parse NaN）视为缺失，返回 NaN。 */

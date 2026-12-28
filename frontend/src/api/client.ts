@@ -376,12 +376,23 @@ export interface WidgetBounds {
   height: number;
 }
 
+export type WidgetDockEdge = "left" | "right" | "top";
+
+export interface WidgetDock {
+  edge: WidgetDockEdge;
+  monitor: string;
+  offset: number;
+}
+
 export interface WidgetSettings {
   cards: string[];
   agents: string[];
   on_top: boolean;
   bounds: WidgetBounds | null;
   opacity: number;
+  auto_dock: boolean;
+  dock: WidgetDock | null;
+  hotkey: string | null;
 }
 
 export async function fetchAgentStatus(): Promise<AgentStatusResponse> {

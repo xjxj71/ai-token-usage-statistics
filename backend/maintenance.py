@@ -50,6 +50,7 @@ WIDGET_CARD_IDS = (
 THEME_IDS = ("classic", "obsidian", "daylight", "amber", "neon")
 
 _BOUNDS_KEYS = ("x", "y", "width", "height")
+_DOCK_EDGES = ("left", "right", "top")
 
 _DEFAULT_APP_SETTINGS: dict = {
     "retention_days": 0,  # 0 = keep raw records forever
@@ -60,8 +61,11 @@ _DEFAULT_APP_SETTINGS: dict = {
         "cards": ["today_tokens", "today_cost", "cache_ratio", "request_count"],
         "agents": [],        # 空 = 默认「库里有数据的全部 agent」，由前端解析
         "on_top": True,
-        "bounds": None,      # {x, y, width, height} 整数，或 None
+        "bounds": None,      # {x, y, width, height} 整数，或 None（自由浮动位置）
         "opacity": 1.0,      # 整窗不透明度 [0.3, 1.0]（Form.Opacity，LWA_ALPHA）
+        "auto_dock": True,   # 拖到屏幕边缘自动贴边收起
+        "dock": None,        # None 或 {edge: left/right/top, monitor, offset}
+        "hotkey": "Ctrl+Alt+W",  # 显示/隐藏小组件的全局快捷键；None = 禁用
     },
 }
 
@@ -128,6 +132,22 @@ def _is_bounds_dict(b) -> bool:
     )
 
 
+def _is_dock_dict(d) -> bool:
+    """True iff d is a valid persisted dock anchor."""
+    if not isinstance(d, dict) or set(d) != {"edge", "monitor", "offset"}:
+        return False
+    edge = d.get("edge")
+    monitor = d.get("monitor")
+    offset = d.get("offset")
+    return (
+        edge in _DOCK_EDGES
+        and isinstance(monitor, str)
+        and isinstance(offset, (int, float))
+        and not isinstance(offset, bool)
+        and 0.0 <= offset <= 1.0
+    )
+
+
 def _sanitize_widget(raw) -> dict:
     """Tolerant cleanup for values read from disk (corrupt → defaults)."""
     from backend.collectors.registry import COLLECTORS
@@ -153,6 +173,24 @@ def _sanitize_widget(raw) -> dict:
     o = raw.get("opacity")
     if isinstance(o, (int, float)) and not isinstance(o, bool) and 0.3 <= o <= 1.0:
         w["opacity"] = float(o)
+    if isinstance(raw.get("auto_dock"), bool):
+        w["auto_dock"] = raw["auto_dock"]
+    if _is_dock_dict(raw.get("dock")):
+        d = raw["dock"]
+        w["dock"] = {
+            "edge": d["edge"], "monitor": d["monitor"], "offset": float(d["offset"]),
+        }
+    if "hotkey" in raw:
+        hk = raw.get("hotkey")
+        if hk is None:
+            w["hotkey"] = None
+        elif isinstance(hk, str):
+            try:
+                from backend.hotkey import normalize_hotkey
+
+                w["hotkey"] = normalize_hotkey(hk)
+            except ValueError:
+                pass  # 损坏值 → 保留默认快捷键
     return w
 
 
@@ -161,7 +199,10 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
     from backend.collectors.registry import COLLECTORS
 
     valid_agents = {c.name for c in COLLECTORS}
-    unknown = set(incoming) - {"cards", "agents", "on_top", "bounds", "opacity"}
+    unknown = set(incoming) - {
+        "cards", "agents", "on_top", "bounds", "opacity",
+        "auto_dock", "dock", "hotkey",
+    }
     if unknown:
         raise ValueError(f"unknown widget keys: {sorted(unknown)}")
     out = dict(current)
@@ -193,6 +234,34 @@ def _validate_widget_update(incoming: dict, current: dict) -> dict:
         if not isinstance(o, (int, float)) or isinstance(o, bool) or not (0.3 <= o <= 1.0):
             raise ValueError("opacity must be a number in [0.3, 1.0]")
         out["opacity"] = float(o)
+    if "auto_dock" in incoming:
+        if not isinstance(incoming["auto_dock"], bool):
+            raise ValueError("auto_dock must be a boolean")
+        out["auto_dock"] = incoming["auto_dock"]
+    if "dock" in incoming:
+        d = incoming["dock"]
+        if d is not None:
+            if not _is_dock_dict(d):
+                raise ValueError(
+                    "dock must be null or {edge: left/right/top, monitor: string, offset: 0..1}"
+                )
+            d = {
+                "edge": d["edge"], "monitor": d["monitor"], "offset": float(d["offset"]),
+            }
+        out["dock"] = d
+    if "hotkey" in incoming:
+        hk = incoming["hotkey"]
+        if hk is None or hk == "":
+            out["hotkey"] = None
+        else:
+            if not isinstance(hk, str):
+                raise ValueError("hotkey must be a string or null")
+            from backend.hotkey import normalize_hotkey
+
+            try:
+                out["hotkey"] = normalize_hotkey(hk)
+            except ValueError as e:
+                raise ValueError(f"invalid hotkey: {e}") from e
     return out
 
 

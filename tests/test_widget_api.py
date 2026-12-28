@@ -37,6 +37,41 @@ async def test_widget_opacity_invalid_400(client):
     assert r.status_code == 400
 
 
+async def test_widget_dock_autodock_hotkey_roundtrip(client):
+    dock = {"edge": "top", "monitor": "\\\\.\\DISPLAY1", "offset": 0.25}
+    r = await client.put(
+        "/api/widget/settings",
+        json={"auto_dock": False, "dock": dock, "hotkey": "ctrl+shift+w"},
+    )
+    assert r.status_code == 200
+    s = r.json()["settings"]
+    assert s["auto_dock"] is False
+    assert s["dock"] == dock
+    assert s["hotkey"] == "Ctrl+Shift+W"  # 规范化
+
+    r = await client.put("/api/widget/settings", json={"dock": None, "hotkey": ""})
+    assert r.status_code == 200
+    s = r.json()["settings"]
+    assert s["dock"] is None
+    assert s["hotkey"] is None
+
+    r = await client.get("/api/widget/settings")
+    assert r.json()["auto_dock"] is False
+
+
+async def test_widget_dock_hotkey_invalid_400(client):
+    for body in (
+        {"dock": {"edge": "bottom", "monitor": "x", "offset": 0.5}},
+        {"dock": {"edge": "left", "monitor": "x", "offset": 1.5}},
+        {"dock": {"edge": "left", "monitor": 123, "offset": 0.5}},
+        {"hotkey": "W"},
+        {"hotkey": "Ctrl+"},
+        {"auto_dock": [1]},
+    ):
+        r = await client.put("/api/widget/settings", json=body)
+        assert r.status_code in (400, 422), body
+
+
 async def test_widget_settings_invalid_400(client):
     q: asyncio.Queue = asyncio.Queue()
     stream._subscribers.add(q)

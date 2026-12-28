@@ -40,6 +40,7 @@ hiddenimports = [
     "yaml",
     "backend.widget_process",
     "backend.widget_manager",
+    "backend.hotkey",
     "backend.monitor.agent_status",
     "backend.api.widget",
     "backend.api.agent_status",

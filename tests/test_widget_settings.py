@@ -24,6 +24,9 @@ def test_defaults_include_theme_and_widget(settings_file):
     assert s["widget"]["on_top"] is True
     assert s["widget"]["bounds"] is None
     assert s["widget"]["opacity"] == 1.0
+    assert s["widget"]["auto_dock"] is True
+    assert s["widget"]["dock"] is None
+    assert s["widget"]["hotkey"] == "Ctrl+Alt+W"
 
 
 @pytest.mark.unit
