@@ -124,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
 
+## [0.2.13] - 2026-12-29
+
+### Fixed
+- **贴边胶囊圆角浅色描边**：Win11 默认 DWM 窗口边框会在圆角边缘绘制 1px 浅色弧线，深色主题下四个角出现浅色像素。现通过 `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE` 去掉窗口边框（不影响阴影与圆角裁剪），浅色/深色主题下均无浅色角边
+
 ## [0.2.12] - 2026-12-29
 
 ### Added
