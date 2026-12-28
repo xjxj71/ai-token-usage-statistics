@@ -8,7 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
-- **Qoder 新版（1.2.x）不采集 token、不显示运行中**：桌面端 0.6.12 / CLI 1.2.x 不再在 `qodercli.log` 转储 `[permission-check]` 请求上下文，旧采集器只拿到 0 条记录却把转录水位推进到文件尾，界面里 Qoder 永远 idle 且无 token。现改为解析转录 `assistant` 事件的 `message.usage`（按 requestId 去重）；对客户端默认清零 token 字段的新版按 `context_usage_ratio × 200000` 还原含缓存输入总量并按响应内容估算输出（`raw_data.estimated=true`），设置 `QODER_EXPOSE_TOKEN_USAGE=1` 后自动使用精确的输入/输出/缓存拆分；状态版本升级触发一次转录重扫；新增 `last_activity_hint`（转录/运行日志 mtime），任务执行中即使尚未产出 token 记录也能显示运行中
 - **OpenClaw 重复计数**：`sessions.json` 的 `inputTokens` 等是会话累计计数器，旧采集器每次 `updatedAt` 前进就插一行全量，活跃会话被按更新次数倍数计入。现改为按会话状态推导增量（与 Hermes 同口径）；配套 `user_version=3` 一次性迁移，存量行按会话保留最新快照（真实库副本演练逐 agent 总量零偏差，迁移前自动备份）
 - **Hermes 漏采**：快速路径只 stat 主库 mtime/size，WAL 模式下两次 checkpoint 之间的写入全部被跳过。签名纳入 `-wal`（与 zcode 一致），hermes / hermes-win 同修
 - **保留期双重计数**：归档会删掉 Hermes 开放会话的旧小时行，而采集器每轮从 `session_marks` 重写全部小时行 → 同一用量同时存在于两表被 UNION 重复计入。归档/删除现跳过未结束（`raw_data` 无 `"ended": true`）的 hermes 行；归档成本对上报实际花费的 agent（hanako/hermes/openclaw）保留存储值，不再一律按目录价重算
@@ -124,6 +123,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - 修复新模型自动入库时一律以 0 价插入、挡住 YAML 已配置定价的问题（`glm-5.3` 费用显示为 0 的根因）；已有 0 价行可通过定价表或 API 修正
 - 修复套餐卡片模型消耗倍数展示不全：旧条件 `off_peak < 1` 导致智谱 glm-5.2 / glm-5-turbo 的「夜间 2x」加成倍数被隐藏；现在高峰/夜间倍数完整展示、标注生效时段（智谱 高峰 14-18、小米 夜间 00-08），1x 模型（glm-4.7）也以「1x」角标显示
 - 修复 qoder 记录已入库但筛选栏不显示 qoder 选项：`/api/agents` 的 `SUPPORTED_AGENTS` 白名单漏加 qoder；新增回归测试保证已注册采集器必然在白名单内
+
+## [0.2.10] - 2026-12-28
+
+### Fixed
+- **Qoder 新版（1.2.x）不采集 token、不显示运行中**：桌面端 0.6.12 / CLI 1.2.x 不再在 `qodercli.log` 转储 `[permission-check]` 请求上下文，旧采集器只拿到 0 条记录却把转录水位推进到文件尾，界面里 Qoder 永远 idle 且无 token。现改为解析转录 `assistant` 事件的 `message.usage`（按 requestId 去重）；对客户端默认清零 token 字段的新版按 `context_usage_ratio × 200000` 还原含缓存输入总量并按响应内容估算输出（`raw_data.estimated=true`），设置 `QODER_EXPOSE_TOKEN_USAGE=1` 后自动使用精确的输入/输出/缓存拆分；状态版本升级触发一次转录重扫；新增 `last_activity_hint`（转录/运行日志 mtime），任务执行中即使尚未产出 token 记录也能显示运行中
 
 ## [0.2.9] - 2026-12-27
 
