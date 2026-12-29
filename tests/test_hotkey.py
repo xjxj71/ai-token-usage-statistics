@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 
 import pytest
 
@@ -54,6 +55,7 @@ class FakeUser32:
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.set_last_error 仅 Windows")
 def test_apply_registration_update_disable_and_restore():
     mgr = hotkey.HotkeyManager(lambda: None)
     u = FakeUser32()

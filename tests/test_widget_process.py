@@ -702,9 +702,11 @@ def test_initial_window_state_docked_and_floating(monkeypatch):
     assert floating["boot"] == {"mode": "full", "w": 320}
     assert floating["rect"] == {"x": 1000, "y": 500, "w": 320, "h": 480}
 
-    # 损坏的 dock → 回退浮动
+    # 损坏的 dock → 回退浮动（stub 掉 ctypes.windll 依赖，保证非 Windows CI 可跑）
+    monkeypatch.setattr(wp, "_clamp_bounds", lambda b: (b["x"], b["y"], b["width"], b["height"]))
     bad = wp._initial_window_state({"bounds": {"x": 10, "y": 20, "width": 320, "height": 480}, "dock": {"edge": "bottom"}})
     assert bad["docked"] is False
+    assert bad["rect"] == {"x": 10, "y": 20, "w": 320, "h": 480}
 
 
 def _controller_env(monkeypatch, settings=None, rect=None, cursor=(10, 10)):
@@ -868,15 +870,13 @@ def test_bounds_saver_should_save_gate(monkeypatch):
 
 
 @pytest.mark.unit
-def test_fit_height_ignored_while_docked(monkeypatch):
-    pos_calls = []
-    monkeypatch.setattr(wp.ctypes, "windll", _fit_windll(pos_calls))
-    native = FitFakeNative()
-    api = _fit_api(native)
+def test_fit_height_ignored_while_docked():
+    native = FakeNative()
+    api = wp._WidgetApi("http://127.0.0.1:8002")
+    api._window = SimpleNamespace(native=native)
     api.controller = SimpleNamespace(is_docked=lambda: True)
     api.fit_height(300)
     assert native.calls == []
-    assert pos_calls == []
 
 
 @pytest.mark.unit
